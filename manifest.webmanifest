@@ -1,0 +1,2 @@
+{ "name": "ARGOS teste", "short_name": "ARGOS teste", "id": "./", "start_url": "./", "scope": "./", "display": "standalone", "lang": "pt-BR", "background_color": "#101827", "theme_color": "#101827",
+  "icons": [{ "src": "icone-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" }, { "src": "icone-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }] }

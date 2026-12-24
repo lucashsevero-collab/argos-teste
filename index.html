@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>ARGOS teste</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#101827">
+
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icone-192.png">
+<meta name="robots" content="noindex">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="instalar.js"></script>
+</head>
+<body>
+<div id="gate"><form class="f"><h1>ARGOS</h1><p>Abrindo. A primeira vez baixa cerca de 19 MB.</p></form></div>
+<div id="app" hidden>
+  <header id="top">
+    <button id="brand" data-a="go" data-to="entrada" aria-label="ARGOS, ir para a Entrada"><svg viewBox="0 0 64 64" width="36" height="36" fill="none" aria-hidden="true"><g stroke="currentColor"><path d="M6 32C17 12 47 12 58 32 47 52 17 52 6 32Z" stroke-width="3"/><circle cx="32" cy="32" r="13.5" stroke-width="1.5" opacity=".6"/></g><circle cx="32" cy="32" r="7" class="iris"/></svg><span>ARGOS</span></button>
+    <form id="cap"><label class="vh" for="capt">Capturar</label><input id="capt" name="text" autocomplete="off" maxlength="2000" placeholder="O que está na sua cabeça?"><button class="go">Capturar</button></form>
+    <button id="gear" data-a="go" data-to="ajustes" aria-label="Ajustes"><svg viewBox="0 0 20 20" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M3 6h7M15 6h2M3 14h2M10 14h7"/><circle cx="12.5" cy="6" r="2.4"/><circle cx="7.5" cy="14" r="2.4"/></svg></button>
+  </header>
+  <nav id="nav" aria-label="Telas"></nav>
+  <main id="main"><section id="list" aria-label="Lista"></section><section id="side" aria-label="Detalhe" tabindex="-1"></section></main>
+</div>
+<div id="toast" role="status" hidden></div>
+</body>
+</html>
