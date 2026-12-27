@@ -1,6 +1,6 @@
 // O ARGOS inteiro dentro do aplicativo: as mesmas regras do servidor, sem servidor e sem rede.
 import { PASTA, createHash, readFile, ultima } from './node.js';
-import { aquecer } from './pglite.js';
+import { aquecer } from './sqlite.js';
 import { checkBackup, restoreBackup, withSum } from './server/backup.js';
 import { isSealed, unlockKey, unseal } from './server/cifra.js';
 import { openVault } from './server/cofre.js';

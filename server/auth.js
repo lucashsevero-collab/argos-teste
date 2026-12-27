@@ -35,8 +35,8 @@ export function createAuth(vault) {
       return { token: open(), recovery };
     },
     async login(username, password) {
-      const { code } = await attempt(() => vault.unlock(username, password), 'Nome ou senha incorretos.');
-      return { token: open(), recovery: code };
+      await attempt(() => vault.unlock(username, password), 'Nome ou senha incorretos.');
+      return { token: open() };
     },
     async recover(code, next) {
       checkPassword(next);

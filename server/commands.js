@@ -1,7 +1,8 @@
 // Toda gravação passa por um comando nomeado e validado.
 // A futura integração do ARGOS CORE poderá apenas propor estes mesmos comandos;
 // a execução continuará dependendo da confirmação do operador.
-import { versionBefore } from './history.js';
+import { isOrphan } from './esquema.js';
+import { instant, versionBefore } from './history.js';
 
 export class UserError extends Error {}
 const fail = m => { throw new UserError(m); };
@@ -16,6 +17,7 @@ const text = (v, label, { max = 300, required = false } = {}) => {
   if (v == null) v = '';
   if (typeof v !== 'string') fail(`${label}: valor inválido.`);
   v = v.trim();
+  if (v.includes('\0')) fail(`${label}: há um caractere inválido.`);
   if (required && !v) fail(`Preencha: ${label}.`);
   if (v.length > max) fail(`${label}: use até ${max} caracteres.`);
   return v;
@@ -99,7 +101,7 @@ const insertProject = async (q, i) => {
 const connect = (q, from, to, relation) =>
   q('insert into link (from_id, to_id, relation) values ($1,$2,$3) on conflict do nothing returning id', [from, to, relation]);
 const openActions = async (q, project) => (await q(
-  `select count(*)::int n from action a join item i on i.id = a.item_id
+  `select count(*) n from action a join item i on i.id = a.item_id
    where a.project_id = $1 and a.status <> 'feita' and i.archived_at is null`, [project]))[0].n;
 const requireNoOpenActions = async (q, project, verb) => {
   const n = await openActions(q, project);
@@ -107,7 +109,7 @@ const requireNoOpenActions = async (q, project, verb) => {
 };
 
 // O histórico dura enquanto o registro existir: depois de uma exclusão definitiva, sai junto
-export const purgeHistory = q => q('delete from change_log l where log_is_orphan(l)');
+export const purgeHistory = q => q(`delete from change_log where ${isOrphan('change_log')}`);
 
 // ---------- comandos ----------
 // Cada comando devolve { message, id?, undo? }, em que undo é outro comando.
@@ -151,11 +153,11 @@ export const commands = {
     if (!Array.isArray(i.created) || i.created.length > 2) fail('Não foi possível desfazer.');
     const derived = (await q('select to_id from link where from_id = $1 and relation = $2', [c.id, 'originou'])).map(r => r.to_id);
     for (const n of i.created) {
-      const [ok] = await q('select 1 from action where item_id = $1 and project_id = any($2::uuid[])', [id(n), derived]);
+      const [ok] = await q('select 1 from action where item_id = $1 and project_id in (select value from json_each($2))', [id(n), derived]);
       if (!derived.includes(n) && !ok) fail('Não foi possível desfazer.');
       // Arquivar um projeto que já recebeu outras ações as esconderia
       const [extra] = await q(`select 1 from action a join item t on t.id = a.item_id
-        where a.project_id = $1 and t.archived_at is null and a.item_id <> all($2::uuid[]) limit 1`, [n, i.created.map(k => id(k))]);
+        where a.project_id = $1 and t.archived_at is null and a.item_id not in (select value from json_each($2)) limit 1`, [n, i.created.map(k => id(k))]);
       if (extra) fail('Este projeto já recebeu outras ações, e desfazer as esconderia. Mova ou arquive essas ações antes, ou mantenha o projeto.');
       await q('update item set archived_at = now() where id = $1', [n]);
     }
@@ -211,7 +213,7 @@ export const commands = {
       [x.id, text(i.title, 'título', { required: true }), text(i.body ?? x.body, 'texto', { max: 50000 }), sphere(i.sphere ?? x.sphere)]);
     // O primeiro registro desta gravação identifica a versão anterior
     const [log] = await q('select min(id) as id from change_log where row_id = $1 and changed_at = now()', [x.id]);
-    return { message: 'Alterações salvas.', id: x.id, undo: { name: 'revert', input: { id: x.id, change: Number(log.id) } } };
+    return { message: 'Alterações salvas.', id: x.id, undo: { name: 'revert', input: { id: x.id, change: log.id } } };
   },
 
   // Volta o conteúdo do item a como estava antes de uma alteração. O retorno também fica no histórico.
@@ -272,7 +274,7 @@ export const commands = {
   async archiveDone(q, i) {
     if (!Array.isArray(i.ids) || !i.ids.length || i.ids.length > 5000) fail('Escolha o que arquivar.');
     const ids = [...new Set(i.ids.map(k => id(k)))];
-    const done = (await q(`update item set archived_at = now() where id = any($1::uuid[]) and archived_at is null
+    const done = (await q(`update item set archived_at = now() where id in (select value from json_each($1)) and archived_at is null
       and (id in (select item_id from action where status = 'feita') or id in (select item_id from project p where status = 'concluido'
         and not exists (select 1 from action a join item t on t.id = a.item_id where a.project_id = p.item_id and a.status <> 'feita' and t.archived_at is null)))
       returning id`, [ids])).map(r => r.id);
@@ -330,8 +332,8 @@ export const commands = {
     const [{ n }] = await q(`select (select count(*) from action where project_id = $1 or area_id = $1)
                                   + (select count(*) from project where area_id = $1) as n`, [x.id]);
     if (Number(n)) fail('Outros itens ainda pertencem a este. Mova-os ou exclua-os antes.');
-    await q("select set_config('argos.confirm_delete', $1, true)", [x.id]);
-    const origin = await q(`update item c set archived_at = now() where c.type = 'capture' and c.archived_at is null
+    await q('select confirm_delete($1)', [x.id]);
+    const origin = await q(`update item as c set archived_at = now() where c.type = 'capture' and c.archived_at is null
       and exists (select 1 from link where from_id = c.id and to_id = $1 and relation = 'originou')
       and not exists (select 1 from link where from_id = c.id and to_id <> $1 and relation = 'originou') returning id`, [x.id]);
     await q('delete from link where from_id = $1 or to_id = $1', [x.id]);
@@ -348,19 +350,22 @@ export async function run(db, name, input) {
 }
 
 // ---------- leitura ----------
-const DAY = c => `to_char(${c}, 'YYYY-MM-DD')`;
 export async function readState(db) {
   const [items, links] = await Promise.all([
     db.query(`select i.id, i.type, i.title, i.body, i.sphere, i.created_at, i.updated_at, i.archived_at,
         c.original_text, c.captured_at, c.processed_at,
         coalesce(a.status, p.status) as status, a.priority, a.energy, a.minutes, a.contexts, a.waiting_for, a.done_at,
-        ${DAY('a.do_on')} as do_on, ${DAY('coalesce(a.due_on, p.due_on)')} as due_on,
+        a.do_on, coalesce(a.due_on, p.due_on) as due_on,
         a.project_id, coalesce(a.area_id, p.area_id) as area_id, p.outcome, r.standard
       from item i left join capture c on c.item_id = i.id left join action a on a.item_id = i.id
         left join project p on p.item_id = i.id left join area r on r.item_id = i.id
       order by i.created_at, i.id`),
     db.query('select id, from_id, to_id, relation from link order by created_at, id'),
   ]);
+  for (const i of items) {
+    i.contexts = JSON.parse(i.contexts);
+    for (const f of ['created_at', 'updated_at', 'archived_at', 'captured_at', 'processed_at', 'done_at']) i[f] = instant(i[f]);
+  }
   return { items, links };
 }
 
@@ -369,12 +374,12 @@ export async function search(db, raw) {
   if (!words.length) return [];
   const like = words.map(w => '%' + w.replace(/[\\%_]/g, '\\$&') + '%');
   // Cada palavra pode aparecer inteira, em parte ou em outra flexão (livro, livros)
-  const all = words.map((_, n) => `(plain(doc) like plain($${n + 1}) or to_tsvector('portuguese', doc) @@ plainto_tsquery('portuguese', $${n + 1 + words.length}))`).join(' and ');
+  const all = words.map((_, n) => `(plain(doc) like plain($${n + 1}) escape '\\' or has_words(doc, $${n + 1 + words.length}))`).join(' and ');
   return (await db.query(`
     select id from (
       select i.id, i.title, i.updated_at, concat_ws(' ', i.title, i.body, c.original_text, p.outcome, a.waiting_for) as doc
       from item i left join capture c on c.item_id = i.id left join project p on p.item_id = i.id left join action a on a.item_id = i.id
       where i.archived_at is null) d
     where ${all}
-    order by (plain(title) like plain($1)) desc, updated_at desc limit 100`, [...like, ...words])).map(r => r.id);
+    order by (plain(title) like plain($1) escape '\\') desc, updated_at desc limit 100`, [...like, ...words])).map(r => r.id);
 }

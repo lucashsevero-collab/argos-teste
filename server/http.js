@@ -54,7 +54,7 @@ export function createHandler(vault) {
   };
 
   const routes = {
-    'GET /api/session': ({ req }) => ({ configured: vault.exists, legacy: vault.legacy, signedIn: auth.session(cookieToken(req)), canSetup: loopback(req.socket.remoteAddress) }),
+    'GET /api/session': ({ req }) => ({ configured: vault.exists, signedIn: auth.session(cookieToken(req)), canSetup: loopback(req.socket.remoteAddress) }),
     'POST /api/setup': async ({ req, body }) => {
       if (!loopback(req.socket.remoteAddress)) throw new HttpError(403, 'Crie a conta no computador em que o ARGOS está instalado.');
       const access = await auth.setup(body.username, body.password);
