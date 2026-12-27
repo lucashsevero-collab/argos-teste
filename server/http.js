@@ -47,7 +47,7 @@ export function createHandler(vault) {
   const auth = createAuth(vault);
   const cookie = (req, t, age = SESSION_DAYS * 86400) => ({ 'Set-Cookie': `argos=${t}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${age}${req.socket.encrypted ? '; Secure' : ''}` });
   // O código de recuperação só aparece nesta resposta
-  const enter = (req, { token, recovery }) => ({ $headers: cookie(req, token), ok: true, recovery });
+  const enter = (req, { token, recovery, pending }) => ({ $headers: cookie(req, token), ok: true, recovery, pending });
   const copyIn = async body => {
     const backup = await vault.openCopy(body.backup, body.secret);
     return backup && { backup, ...checkBackup(vault.db, backup) };

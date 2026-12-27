@@ -11,13 +11,15 @@ try {
     const abrir = indexedDB.open('argos-ensaio', 1); abrir.onupgradeneeded = () => abrir.result.createObjectStore('arquivos');
     const db = await pedido(abrir), arquivos = new Map(), T = 'arquivos';
     const l = db.transaction(T).objectStore(T), [nomes, textos] = await Promise.all([pedido(l.getAllKeys()), pedido(l.getAll())]); nomes.forEach((n, i) => arquivos.set(n, textos[i]));
-    const guardado = await navigator.storage?.persist?.().catch(() => false);
+    // true: concedido; false: negado; null: o navegador não informa
+    const guardado = await (async () => (navigator.storage?.persist ? await navigator.storage.persist() : null))().catch(() => null);
     // Só responde depois que o navegador confirma que a gravação chegou ao armazenamento
     const mudar = fn => new Promise(ok => {
-      try { const t = db.transaction(T, 'readwrite', { durability: 'strict' }); fn(t.objectStore(T)); t.oncomplete = () => ok(''); t.onabort = t.onerror = () => ok(t.error?.name === 'QuotaExceededError' ? 'espaco' : String(t.error?.message ?? 'gravação interrompida')); }
+      try { const t = db.transaction(T, 'readwrite', { durability: 'strict' }); fn(t.objectStore(T)); t.oncomplete = () => ok(''); t.onabort = t.onerror = e => { const x = t.error ?? e.target.error; ok(x?.name === 'QuotaExceededError' ? 'espaco' : `gravação interrompida, talvez por falta de espaço (${x?.name ?? 'sem motivo informado'})`); }; }
       catch (e) { ok(String(e.message)); }
     });
     const depois = (r, fn) => { if (!r) fn(); return r; };
+    const programa = await fetch('versao.txt').then(r => (r.ok ? r.text() : 'desconhecida'), () => 'desconhecida');
     globalThis.ArgosAndroid = {
       ler: n => (arquivos.has(n) ? '1' + arquivos.get(n) : '0'), existe: n => arquivos.has(n),
       gravar: async (n, texto) => depois(await mudar(s => s.put(texto, n)), () => arquivos.set(n, texto)),
@@ -31,7 +33,7 @@ try {
         } catch (e) { window.argosExportado(id, e.code === 'declined' ? 'cancelado' : 'falhou', ['unavailable', 'host_unavailable'].includes(e.code) ? 'Abra esta página no Chrome do celular para salvar o arquivo.' : 'Tente de novo em instantes.'); }
       },
       copiar: t => navigator.clipboard.writeText(t).then(() => true, () => false),
-      info: () => JSON.stringify({ versao: '0.1-navegador.2', modelo: navigator.userAgentData?.platform ?? 'navegador', android: 'navegador', memoriaMB: (navigator.deviceMemory ?? 0) * 1024, quedas: 'não medido no navegador', protegido: !!guardado }),
+      info: () => JSON.stringify({ versao: '0.1-navegador.3', modelo: navigator.userAgentData?.platform ?? 'navegador', android: 'navegador', memoriaMB: (navigator.deviceMemory ?? 0) * 1024, quedas: 'não medido no navegador', protegido: guardado, programa }),
       ondeGuardar: 'O navegador salva o arquivo em Downloads. Depois, envie-o para fora do celular.', quandoSome: 'os dados do navegador forem limpos',
     };
     await import('./local.js');

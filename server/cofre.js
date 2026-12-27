@@ -10,16 +10,20 @@ import { openDb } from './db.js';
 
 const DAYS = 7; // cópias automáticas e anteriores à restauração: sete dias corridos
 const DAY = 86400_000;
+const STAGED = '.nova'; // cópia já recifrada, à espera da troca da senha
 const COPY = /^(?:diaria-(\d{4}-\d\d-\d\d)(?:T[\d-]+Z)?|antes-de-restaurar-(\d{4}-\d\d-\d\d)T(\d\d)-(\d\d)-(\d\d)-(\d{3})Z)\.(?:argos|json)$/;
 export const localDay = (d = new Date()) => [d.getFullYear(), d.getMonth() + 1, d.getDate()].map(n => String(n).padStart(2, '0')).join('-');
 const exists = f => stat(f).then(() => true, () => false);
 
 // A versão anterior só é trocada quando a nova está completa e entregue ao disco
-async function replace(file, text) {
-  const f = await open(file + '.tmp', 'w', 0o600);
+async function replace(file, text) { await store(file + '.tmp', text); await move(file + '.tmp', file); }
+async function store(file, text) {
+  const f = await open(file, 'w', 0o600);
   try { await f.writeFile(text); await f.sync(); } finally { await f.close(); }
+}
+async function move(from, to) {
   for (let n = 0; ; n++) { // no Windows, um antivírus pode segurar o arquivo por instantes
-    try { return await rename(file + '.tmp', file); } catch (e) { if (n >= 5 || !['EPERM', 'EACCES', 'EBUSY'].includes(e.code)) throw e; await new Promise(r => setTimeout(r, 50 * 2 ** n)); }
+    try { return await rename(from, to); } catch (e) { if (n >= 5 || !['EPERM', 'EACCES', 'EBUSY'].includes(e.code)) throw e; await new Promise(r => setTimeout(r, 50 * 2 ** n)); }
   }
 }
 
@@ -79,19 +83,36 @@ export async function openVault(dir = null) {
     const k = await unlockKey(f, secret, [slot]); if (!k) return false;
     let content; try { content = await unseal(f, k.key); } catch { throw damaged(); }
     if (name !== undefined && !sameName(name, content.username)) return false;
-    if (!base) { await start(content, { key: k.key, slots: f.keys }); await finishMigration(); }
+    if (!base) { await start(content, { key: k.key, slots: f.keys }); await finishMigration(); await finishRekey(); }
     return true;
   }
+  // Troca a chave em três tempos: prepara ao lado as cópias recifradas, troca o cofre e só então troca as cópias.
+  // Falha antes da troca do cofre: nada mudou. Falha depois: a troca vale, e o que faltou é concluído em finishRekey().
   async function rekey(password) {
-    const { code, ...next } = await newKeys(password), before = keys;
-    await base.tx(q => write(q, next));
-    // As cópias guardadas passam para a chave nova: a senha antiga deixa de abrir qualquer arquivo daqui
-    if (before) for (const n of await listCopies()) {
-      const f = parse(await readFile(at('copias', n), 'utf8'));
-      const content = f && await unseal(f, before.key).catch(() => null);
-      if (content) await replace(at('copias', n), await seal(next, JSON.stringify(content), f.saved_at));
+    const { code, ...next } = await newKeys(password), before = keys, staged = [];
+    try {
+      if (before) for (const n of await listCopies()) {
+        const f = parse(await readFile(at('copias', n), 'utf8'));
+        const content = f && await unseal(f, before.key).catch(() => null);
+        if (!content) continue; // ilegível, ou de outra senha: fica como está e sai pelo prazo
+        staged.push(n); await store(at('copias', n + STAGED), await seal(next, JSON.stringify(content), f.saved_at));
+      }
+      await base.tx(q => write(q, next));
+    } catch (e) {
+      for (const n of staged) await rm(at('copias', n + STAGED), { force: true }).catch(() => {}); // o que restar sai na próxima abertura
+      throw e;
     }
-    return code;
+    return { code, pending: staged.length ? await finishRekey().catch(() => staged.length) : 0 };
+  }
+  // Conclui a troca das cópias: vale a preparada que tem as mesmas chaves do cofre. Devolve quantas ainda faltam
+  async function finishRekey() {
+    let pending = 0; const current = JSON.stringify(parse(text)?.keys);
+    for (const n of (await readdir(copies).catch(() => [])).filter(n => n.endsWith(STAGED))) {
+      const f = parse(await readFile(at('copias', n), 'utf8').catch(() => ''));
+      const good = f && JSON.stringify(f.keys) === current;
+      try { await (good ? move(at('copias', n), at('copias', n.slice(0, -STAGED.length))) : unlink(at('copias', n))); } catch { if (good) pending++; }
+    }
+    return pending;
   }
   const listCopies = async () => (dir ? (await readdir(copies).catch(() => [])).filter(n => COPY.test(n)) : []);
 
@@ -112,6 +133,7 @@ export async function openVault(dir = null) {
   const refresh = async () => {
     if (!dir || !base) return false;
     await mkdir(copies, { recursive: true, mode: 0o700 });
+    await finishRekey();
     const day = at('copias', `diaria-${localDay()}.argos`), now = text;
     const fresh = await readFile(day, 'utf8').catch(() => null) !== now;
     if (fresh) await replace(day, now);
@@ -127,7 +149,7 @@ export async function openVault(dir = null) {
     create: (name, password) => alone(async () => {
       if (text || old) throw new UserError('A conta já foi criada. Entre com sua senha.');
       await start({ username: name }, null);
-      try { return await rekey(password); } catch (e) { await stop(); throw e; }
+      try { return (await rekey(password)).code; } catch (e) { await stop(); throw e; }
     }),
     // Devolve null se o nome ou a senha não conferem
     unlock: (name, password) => alone(async () => {
@@ -136,7 +158,7 @@ export async function openVault(dir = null) {
       return text && await openWith(password, 'senha', name) ? {} : null;
     }),
     check: password => alone(async () => !!await unlockKey(parse(text), password, ['senha'])),
-    recover: (code, next) => alone(async () => (text && await openWith(code, 'codigo') ? { code: await rekey(next) } : null)),
+    recover: (code, next) => alone(async () => (text && await openWith(code, 'codigo') ? await rekey(next) : null)),
     changePassword: next => alone(() => rekey(next)),
     lock: () => alone(async () => { if (base) { await refresh().catch(e => console.error('A cópia automática falhou:', e.message)); await stop(); } }),
     // O arquivo atual já é uma cópia completa e criptografada
