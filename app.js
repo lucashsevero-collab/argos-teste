@@ -239,11 +239,13 @@ function linkChange(id, { before: b, after: a }) {
   const view1 = l => { const out = l.from_id === id, y = byId.get(out ? l.to_id : l.from_id); return `${REL[l.relation][out ? 0 : 1]} ${esc(y?.title ?? 'item excluído')}`; };
   return a ? `<dt>Ligação alterada</dt><dd><del>${view1(b)}</del><ins>${view1(a)}</ins></dd>` : `<dt>Ligação removida</dt><dd><del>${view1(b)}</del></dd>`;
 }
-// Cópias internas que não abrem com a senha em vigor
+// Cópias internas que não estão íntegras com a senha em vigor
 const copiesNote = r => [
   r.pending && `${plural(r.pending, 'cópia interna ainda abre', 'cópias internas ainda abrem')} só com uma senha anterior. O ARGOS tentará concluir a troca sozinho.`,
+  r.blocked && `${plural(r.blocked, 'cópia interna continua abrindo', 'cópias internas continuam abrindo')} só com uma senha anterior, porque a versão recifrada não serve. ${r.blocked === 1 ? 'Sai' : 'Saem'} em até sete dias.`,
   r.foreign && `${plural(r.foreign, 'cópia interna foi feita', 'cópias internas foram feitas')} com outra senha e só ${r.foreign === 1 ? 'abre' : 'abrem'} com ela. ${r.foreign === 1 ? 'Sai' : 'Saem'} em até sete dias.`,
-  r.damaged && `${plural(r.damaged, 'cópia interna não pôde ser lida', 'cópias internas não puderam ser lidas')}. ${r.damaged === 1 ? 'Sai' : 'Saem'} em até sete dias.`,
+  r.damaged && `${plural(r.damaged, 'cópia interna está danificada e não serve', 'cópias internas estão danificadas e não servem')} para recuperar os dados. ${r.damaged === 1 ? 'Sai' : 'Saem'} em até sete dias.`,
+  r.unread && `${plural(r.unread, 'cópia interna não pôde ser lida', 'cópias internas não puderam ser lidas')} agora. O ARGOS tentará de novo.`,
 ].filter(Boolean).map(t => `<p class="flag">${t}</p>`).join('');
 async function loadCopies() {
   try { const r = await api('GET', '/api/copies'), box = $('copies'); if (box) box.innerHTML = copiesNote(r); } catch (e) { if (e.status === 401) signedOut(); }

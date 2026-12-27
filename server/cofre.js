@@ -96,6 +96,7 @@ export async function openVault(dir = null) {
         let found = null; for (const n of [name, ...staged]) if ((found = await readCopy(n, before.key))) break;
         if (!found) continue; // ilegível, ou de outra senha: fica como está e sai pelo prazo
         const n = `${name}.${turn}${STAGED}`; made.push(n); await store(at('copias', n), await seal(next, JSON.stringify(found.content), found.saved_at));
+        if (!await readCopy(n, next.key)) throw new UserError('Uma cópia interna não foi gravada por inteiro. A senha não foi trocada. Tente de novo.');
       }
       await base.tx(q => write(q, next));
     } catch (e) {
@@ -114,31 +115,36 @@ export async function openVault(dir = null) {
     const all = dir ? await readdir(copies).catch(() => []) : [], staged = all.filter(n => n.endsWith(STAGED) && COPY.test(targetOf(n)));
     return [...new Set([...all.filter(n => COPY.test(n)), ...staged.map(targetOf)])].map(name => ({ name, staged: staged.filter(n => targetOf(n) === name) }));
   }
-  const keysOf = async name => JSON.stringify(parse(await readFile(at('copias', name), 'utf8').catch(() => ''))?.keys) ?? null;
-  const vaultKeys = () => JSON.stringify(parse(text)?.keys);
-  // Conclui a troca das cópias: entra a preparada que tem as chaves do cofre, se a cópia ainda não as tem.
-  // As demais só saem depois que a cópia estiver em dia
+  // As chaves no cabeçalho só dizem de quem é a cópia. Ela só está boa se o conteúdo inteiro abre e autentica com a chave do cofre
+  async function condition(name) {
+    let t; try { t = await readFile(at('copias', name), 'utf8'); } catch (e) { return e.code === 'ENOENT' ? 'ausente' : 'sem leitura'; }
+    const f = parse(t); if (!f) return 'danificada';
+    if (JSON.stringify(f.keys) !== JSON.stringify(parse(text)?.keys)) return 'outra chave';
+    return unseal(f, keys.key).then(() => 'boa', () => 'danificada');
+  }
+  const firstGood = async list => { for (const n of list) if (await condition(n) === 'boa') return n; return null; };
+  // Conclui a troca das cópias: entra a preparada íntegra, se a cópia não está boa. As demais só saem depois que a cópia estiver
   async function finishRekey() {
-    const current = vaultKeys();
     for (const { name, staged } of await copiesAndStaged()) {
       if (!staged.length) continue;
       try {
-        if (await keysOf(name) !== current) {
-          let good = null; for (const n of staged) if (await keysOf(n) === current) good = n;
-          if (!good) continue;
+        const now = await condition(name); if (now === 'sem leitura') continue;
+        if (now !== 'boa') {
+          const good = await firstGood(staged); if (!good) continue;
           await move(at('copias', good), at('copias', name)); staged.splice(staged.indexOf(good), 1);
         }
         for (const n of staged) await unlink(at('copias', n));
       } catch { /* continua pendente: tenta de novo na próxima cópia do dia ou abertura */ }
     }
   }
-  // pending: ainda abre só com uma senha anterior, e a troca será concluída. foreign: feita com outra senha, só abre com ela. damaged: ilegível
+  // pending: a troca será concluída. blocked: só abre com uma senha anterior, e a preparada não serve. foreign: feita com outra senha.
+  // damaged: o conteúdo não autentica. unread: não pôde ser lida agora
   async function copiesState() {
-    const r = { pending: 0, foreign: 0, damaged: 0 }, current = vaultKeys();
+    const r = { pending: 0, blocked: 0, foreign: 0, damaged: 0, unread: 0 };
     for (const { name, staged } of await copiesAndStaged()) {
-      const mine = await keysOf(name); if (mine === current) continue;
-      let waiting = false; for (const n of staged) waiting ||= await keysOf(n) === current;
-      r[waiting ? 'pending' : mine ? 'foreign' : 'damaged']++;
+      const now = await condition(name); if (now === 'boa') continue;
+      const all = []; for (const n of staged) all.push(await condition(n));
+      r[now === 'sem leitura' ? 'unread' : all.includes('boa') ? 'pending' : all.includes('sem leitura') ? 'unread' : now === 'outra chave' ? (all.length ? 'blocked' : 'foreign') : 'damaged']++;
     }
     return r;
   }
