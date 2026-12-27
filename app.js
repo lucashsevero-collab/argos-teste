@@ -155,7 +155,7 @@ ${rest.map(([n, l]) => `<details><summary>${n} (${l.length})</summary>${l.map(li
   ajustes() {
     const link = (to, t, s) => `<button data-a="go" data-to="ajustes/${to}">${t}<small>${s}</small></button>`;
     let theme = ''; try { theme = localStorage.getItem('argos-tema') ?? ''; } catch { /* sem armazenamento local */ }
-    return `<h1>Ajustes</h1><p class="sub">Versão 0.1, para dados fictícios.</p><div class="big">${link('copia', 'Exportar e restaurar', 'Guardar uma cópia ou voltar a uma anterior')}${link('arquivo', 'Arquivo', `${D.items.filter(i => i.archived_at).length} itens guardados fora das listas`)}${link('senha', 'Trocar a senha', 'Também gera um novo código de recuperação')}${link('teste', 'Informações do teste', 'Tempo de abertura, gravação e versão')}</div>
+    return `<h1>Ajustes</h1><p class="sub">Versão 0.1, para dados fictícios.</p><div id="copies"></div><div class="big">${link('copia', 'Exportar e restaurar', 'Guardar uma cópia ou voltar a uma anterior')}${link('arquivo', 'Arquivo', `${D.items.filter(i => i.archived_at).length} itens guardados fora das listas`)}${link('senha', 'Trocar a senha', 'Também gera um novo código de recuperação')}${link('teste', 'Informações do teste', 'Tempo de abertura, gravação e versão')}</div>
 <div class="f"><label>Aparência<select id="theme">${opt('', 'Igual ao aparelho', theme) + opts({ light: 'Clara', dark: 'Escura' }, theme)}</select></label></div><div class="acts"><button class="alt" data-a="logout">Sair</button></div>`;
   },
 };
@@ -239,6 +239,15 @@ function linkChange(id, { before: b, after: a }) {
   const view1 = l => { const out = l.from_id === id, y = byId.get(out ? l.to_id : l.from_id); return `${REL[l.relation][out ? 0 : 1]} ${esc(y?.title ?? 'item excluído')}`; };
   return a ? `<dt>Ligação alterada</dt><dd><del>${view1(b)}</del><ins>${view1(a)}</ins></dd>` : `<dt>Ligação removida</dt><dd><del>${view1(b)}</del></dd>`;
 }
+// Cópias internas que não abrem com a senha em vigor
+const copiesNote = r => [
+  r.pending && `${plural(r.pending, 'cópia interna ainda abre', 'cópias internas ainda abrem')} só com uma senha anterior. O ARGOS tentará concluir a troca sozinho.`,
+  r.foreign && `${plural(r.foreign, 'cópia interna foi feita', 'cópias internas foram feitas')} com outra senha e só ${r.foreign === 1 ? 'abre' : 'abrem'} com ela. ${r.foreign === 1 ? 'Sai' : 'Saem'} em até sete dias.`,
+  r.damaged && `${plural(r.damaged, 'cópia interna não pôde ser lida', 'cópias internas não puderam ser lidas')}. ${r.damaged === 1 ? 'Sai' : 'Saem'} em até sete dias.`,
+].filter(Boolean).map(t => `<p class="flag">${t}</p>`).join('');
+async function loadCopies() {
+  try { const r = await api('GET', '/api/copies'), box = $('copies'); if (box) box.innerHTML = copiesNote(r); } catch (e) { if (e.status === 401) signedOut(); }
+}
 const when = s => new Date(s).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 function historyEntries(x, entries) {
   return `<ol class="hist">${entries.map(g => `<li><time datetime="${esc(g.at)}">${when(g.at)}</time><dl>${g.fields.map(f => f.field === 'archived_at' ? `<dt>${f.after ? 'Arquivado' : 'Restaurado do arquivo'}</dt>` : `<dt>${FIELD[f.field]}</dt><dd><del>${fieldValue(f.field, f.before)}</del><ins>${fieldValue(f.field, f.after)}</ins></dd>`).join('')}${g.links.map(l => linkChange(x.id, l)).join('')}</dl>${g.revertible && !x.archived_at ? `<button class="alt" data-a="revert" data-change="${g.change}">Voltar a como estava antes</button>` : ''}</li>`).join('')}<li><time datetime="${esc(x.created_at)}">${when(x.created_at)}</time><dl><dt>Criado</dt></dl></li></ol>`;
@@ -285,6 +294,7 @@ function drawNav() {
 function drawList() {
   const open = [...$('list').querySelectorAll('details[open]>summary')].map(s => s.textContent.replace(/ \(.*/, '')), top = $('list').scrollTop, same = $('list').dataset.tab === view.tab;
   $('list').innerHTML = LIST[view.tab](); $('list').dataset.tab = view.tab;
+  if (view.tab === 'ajustes') loadCopies();
   if (same) { for (const s of $('list').querySelectorAll('summary')) if (open.includes(s.textContent.replace(/ \(.*/, ''))) s.parentElement.open = true; $('list').scrollTop = top; } else $('list').scrollTop = 0;
 }
 function drawSide() {
@@ -329,7 +339,7 @@ function recoverForm() {
 async function enter(r) {
   if (!r.recovery) return start();
   $('app').hidden = $('toast').hidden = true;
-  $('gate').innerHTML = `${ORBITS}<form class="f" data-form="kept"><h1>Guarde este código</h1><p>Seus dados estão criptografados. Se você esquecer a senha, este código é a única forma de recuperar o acesso. Ele não será mostrado de novo.</p><p id="code" tabindex="-1">${esc(r.recovery)}</p><p>Anote em papel ou em um gerenciador de senhas, fora deste celular.</p>${r.pending ? `<p class="flag">A senha foi trocada. ${plural(r.pending, 'cópia automática ainda abre', 'cópias automáticas ainda abrem')} só com a senha anterior. O ARGOS tentará concluir sozinho.</p>` : ''}<label class="ck"><input type="checkbox" required>Guardei o código em lugar seguro</label><p class="msg" role="status"></p><div class="acts"><button class="go">Continuar</button><button type="button" class="alt" data-a="copyCode">Copiar</button></div></form>`;
+  $('gate').innerHTML = `${ORBITS}<form class="f" data-form="kept"><h1>Guarde este código</h1><p>Seus dados estão criptografados. Se você esquecer a senha, este código é a única forma de recuperar o acesso. Ele não será mostrado de novo.</p><p id="code" tabindex="-1">${esc(r.recovery)}</p><p>Anote em papel ou em um gerenciador de senhas, fora deste celular.</p>${copiesNote(r)}<label class="ck"><input type="checkbox" required>Guardei o código em lugar seguro</label><p class="msg" role="status"></p><div class="acts"><button class="go">Continuar</button><button type="button" class="alt" data-a="copyCode">Copiar</button></div></form>`;
   $('code').focus();
 }
 async function start() {

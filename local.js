@@ -56,13 +56,14 @@ async function recuperar({ texto, segredo }) {
 }
 // O cofre atual só sai do lugar na última operação, que é atômica. Antes dela, qualquer falha ou queda deixa tudo como estava
 async function trocarCofre(texto) {
-  const novo = 'cofre.argos.tmp', antes = `copias/antes-de-restaurar-${new Date().toISOString().replace(/[:.]/g, '-')}.argos`, atual = ler('cofre.argos');
+  const novo = 'cofre.argos.tmp', antes = `copias/antes-de-restaurar-${new Date().toISOString().replace(/[:.]/g, '-')}.argos`, atual = ler('cofre.argos'); let tirado = false;
   try {
     falhou(await N.gravar(novo, texto)); if (ler(novo) !== texto) throw new UserError('A cópia não foi gravada por inteiro. Nada foi alterado.');
     if (atual !== null) { falhou(await N.gravar(antes + '.tmp', atual)); falhou(await N.renomear(antes + '.tmp', antes)); }
-    else if (N.existe('cofre.argos')) falhou(await N.renomear('cofre.argos', antes)); // não pôde ser lido: guarda o próprio arquivo
+    else if (N.existe('cofre.argos')) { falhou(await N.renomear('cofre.argos', antes)); tirado = true; } // não pôde ser lido: guarda o próprio arquivo
     falhou(await N.renomear(novo, 'cofre.argos'));
   } catch (e) {
+    if (tirado) try { await N.renomear(antes, 'cofre.argos'); } catch { /* continua guardado em copias */ }
     for (const n of [novo, antes + '.tmp', ...(atual !== null ? [antes] : [])]) try { if (N.existe(n)) await N.apagar(n); } catch { /* vale o motivo original */ }
     throw e;
   }

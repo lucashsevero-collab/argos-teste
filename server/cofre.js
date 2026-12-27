@@ -89,30 +89,58 @@ export async function openVault(dir = null) {
   // Troca a chave em três tempos: prepara ao lado as cópias recifradas, troca o cofre e só então troca as cópias.
   // Falha antes da troca do cofre: nada mudou. Falha depois: a troca vale, e o que faltou é concluído em finishRekey().
   async function rekey(password) {
-    const { code, ...next } = await newKeys(password), before = keys, staged = [];
+    const { code, ...next } = await newKeys(password), before = keys, turn = crypto.randomUUID().slice(0, 8), made = [];
     try {
-      if (before) for (const n of await listCopies()) {
-        const f = parse(await readFile(at('copias', n), 'utf8'));
-        const content = f && await unseal(f, before.key).catch(() => null);
-        if (!content) continue; // ilegível, ou de outra senha: fica como está e sai pelo prazo
-        staged.push(n); await store(at('copias', n + STAGED), await seal(next, JSON.stringify(content), f.saved_at));
+      if (before) for (const { name, staged } of await copiesAndStaged()) {
+        // Se uma troca anterior ficou pendente, o conteúdo vem da preparada que ainda espera por esta cópia
+        let found = null; for (const n of [name, ...staged]) if ((found = await readCopy(n, before.key))) break;
+        if (!found) continue; // ilegível, ou de outra senha: fica como está e sai pelo prazo
+        const n = `${name}.${turn}${STAGED}`; made.push(n); await store(at('copias', n), await seal(next, JSON.stringify(found.content), found.saved_at));
       }
       await base.tx(q => write(q, next));
     } catch (e) {
-      for (const n of staged) await rm(at('copias', n + STAGED), { force: true }).catch(() => {}); // o que restar sai na próxima abertura
+      for (const n of made) await rm(at('copias', n), { force: true }).catch(() => {}); // o que restar sai na próxima abertura
       throw e;
     }
-    return { code, pending: staged.length ? await finishRekey().catch(() => staged.length) : 0 };
+    await finishRekey(); return { code, ...await copiesState() };
   }
-  // Conclui a troca das cópias: vale a preparada que tem as mesmas chaves do cofre. Devolve quantas ainda faltam
+  const readCopy = async (name, key) => {
+    const f = parse(await readFile(at('copias', name), 'utf8').catch(e => { if (e.code === 'ENOENT') return ''; throw e; })), content = f && await unseal(f, key).catch(() => null);
+    return content && { content, saved_at: f.saved_at };
+  };
+  // Cada cópia com as preparadas que esperam por ela. A cópia pode faltar, e a preparada ainda servir
+  const targetOf = n => n.replace(/(\.[0-9a-f]{8})?\.nova$/, '');
+  async function copiesAndStaged() {
+    const all = dir ? await readdir(copies).catch(() => []) : [], staged = all.filter(n => n.endsWith(STAGED) && COPY.test(targetOf(n)));
+    return [...new Set([...all.filter(n => COPY.test(n)), ...staged.map(targetOf)])].map(name => ({ name, staged: staged.filter(n => targetOf(n) === name) }));
+  }
+  const keysOf = async name => JSON.stringify(parse(await readFile(at('copias', name), 'utf8').catch(() => ''))?.keys) ?? null;
+  const vaultKeys = () => JSON.stringify(parse(text)?.keys);
+  // Conclui a troca das cópias: entra a preparada que tem as chaves do cofre, se a cópia ainda não as tem.
+  // As demais só saem depois que a cópia estiver em dia
   async function finishRekey() {
-    let pending = 0; const current = JSON.stringify(parse(text)?.keys);
-    for (const n of (await readdir(copies).catch(() => [])).filter(n => n.endsWith(STAGED))) {
-      const f = parse(await readFile(at('copias', n), 'utf8').catch(() => ''));
-      const good = f && JSON.stringify(f.keys) === current;
-      try { await (good ? move(at('copias', n), at('copias', n.slice(0, -STAGED.length))) : unlink(at('copias', n))); } catch { if (good) pending++; }
+    const current = vaultKeys();
+    for (const { name, staged } of await copiesAndStaged()) {
+      if (!staged.length) continue;
+      try {
+        if (await keysOf(name) !== current) {
+          let good = null; for (const n of staged) if (await keysOf(n) === current) good = n;
+          if (!good) continue;
+          await move(at('copias', good), at('copias', name)); staged.splice(staged.indexOf(good), 1);
+        }
+        for (const n of staged) await unlink(at('copias', n));
+      } catch { /* continua pendente: tenta de novo na próxima cópia do dia ou abertura */ }
     }
-    return pending;
+  }
+  // pending: ainda abre só com uma senha anterior, e a troca será concluída. foreign: feita com outra senha, só abre com ela. damaged: ilegível
+  async function copiesState() {
+    const r = { pending: 0, foreign: 0, damaged: 0 }, current = vaultKeys();
+    for (const { name, staged } of await copiesAndStaged()) {
+      const mine = await keysOf(name); if (mine === current) continue;
+      let waiting = false; for (const n of staged) waiting ||= await keysOf(n) === current;
+      r[waiting ? 'pending' : mine ? 'foreign' : 'damaged']++;
+    }
+    return r;
   }
   const listCopies = async () => (dir ? (await readdir(copies).catch(() => [])).filter(n => COPY.test(n)) : []);
 
@@ -138,7 +166,7 @@ export async function openVault(dir = null) {
     const fresh = await readFile(day, 'utf8').catch(() => null) !== now;
     if (fresh) await replace(day, now);
     // O prazo só é aplicado com o cofre aberto e a cópia de hoje completa
-    for (const n of await readdir(copies)) if (expired(n) || n.endsWith('.tmp')) await unlink(at('copias', n));
+    for (const n of await readdir(copies)) if (expired(targetOf(n)) || n.endsWith('.tmp')) await unlink(at('copias', n));
     return fresh;
   };
 
@@ -173,6 +201,7 @@ export async function openVault(dir = null) {
       if (!k) throw new UserError('A senha ou o código não abre esta cópia.');
       try { return withSum((await unseal(f, k.key)).backup); } catch { throw bad(); }
     },
+    copiesState: () => alone(copiesState),
     // Diz se havia algo novo para copiar
     refreshCopy: () => alone(refresh),
     copyBeforeRestore: () => alone(async () => {

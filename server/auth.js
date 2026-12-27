@@ -41,12 +41,12 @@ export function createAuth(vault) {
     async recover(code, next) {
       checkPassword(next);
       const r = await attempt(() => vault.recover(code, next), 'O código não confere. Verifique cada letra e número.');
-      sessions.clear(); return { token: open(), recovery: r.code, pending: r.pending };
+      sessions.clear(); const { code: recovery, ...copies } = r; return { token: open(), recovery, ...copies };
     },
     async changePassword(current, next) {
       await confirm(current);
-      const { code, pending } = await vault.changePassword(checkPassword(next));
-      sessions.clear(); return { token: open(), recovery: code, pending };
+      const { code, ...copies } = await vault.changePassword(checkPassword(next));
+      sessions.clear(); return { token: open(), recovery: code, ...copies };
     },
     session: token => !!token && vault.isOpen && live() > 0 && sessions.has(sha(token)),
     // Sem ninguém com acesso aberto, os dados saem da memória
