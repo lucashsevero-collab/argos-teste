@@ -2,7 +2,6 @@
 // Os arquivos ficam na área interna do aplicativo, que os outros aplicativos não acessam.
 import { sha256 } from './noble/sha2.js';
 import { bytesToHex } from './noble/utils.js';
-import MIGRATIONS from './migracoes.js';
 
 const N = globalThis.ArgosAndroid;
 export const PASTA = 'dados';
@@ -26,7 +25,7 @@ export async function readFile(p) {
   throw r[0] === '0' ? falha('Arquivo não encontrado.', 'ENOENT') : falha('O arquivo dos dados existe, mas não pôde ser lido: ' + r.slice(1), 'EIO');
 }
 export const stat = async p => { if (!N.existe(nome(p))) throw falha('Arquivo não encontrado.', 'ENOENT'); return {}; };
-export const readdir = async p => (p instanceof URL ? MIGRATIONS : JSON.parse(N.listar(nome(p))));
+export const readdir = async p => JSON.parse(N.listar(nome(p)));
 export const rename = async (a, b) => certo(await N.renomear(nome(a), nome(b)));
 export const unlink = async p => certo(await N.apagar(nome(p)));
 export const rm = async (p, { force } = {}) => { if (N.existe(nome(p))) return unlink(p); if (!force) throw falha('Arquivo não encontrado.', 'ENOENT'); };

@@ -2,8 +2,8 @@
 // A criptografia e os arquivos em disco ficam em cifra.js e cofre.js.
 import { createHash } from '../node.js';
 import { purgeHistory, UserError } from './commands.js';
+import { asJson, fromJson, RECREATE, TABLES } from './esquema.js';
 
-const TABLES = ['item', 'capture', 'area', 'project', 'action', 'link', 'change_log'];
 const FORMAT = 'argos-backup';
 const VERSION = 1;
 // Esquemas cujas tabelas copiadas são iguais às atuais
@@ -18,7 +18,7 @@ const digest = tables => createHash('sha256').update(canon(tables)).digest('hex'
 export const sameContent = (a, b) => TABLES.every(t => { const [x, y] = [a[t], b[t]].map(l => l.map(canon).sort()); return x.length === y.length && x.every((r, n) => r === y[n]); });
 export const dump = async q => {
   const out = {};
-  for (const t of TABLES) out[t] = (await q(`select to_jsonb(t) as j from ${t} t order by to_jsonb(t)::text collate "C"`)).map(r => r.j);
+  for (const t of TABLES) out[t] = (await q(`select ${asJson(t)} as j from ${t} order by j`)).map(r => JSON.parse(r.j));
   return out;
 };
 const counts = tables => Object.fromEntries(TABLES.map(t => [t, tables[t].length]));
@@ -26,7 +26,7 @@ const counts = tables => Object.fromEntries(TABLES.map(t => [t, tables[t].length
 // Gravação no cofre: o mesmo conteúdo, já em texto e sem soma própria, porque a criptografia autentica o arquivo inteiro
 export async function snapshotText(q, schema) {
   const parts = [];
-  for (const t of TABLES) parts.push(`"${t}":${(await q(`select coalesce(json_agg(t)::text, '[]') as j from ${t} t`))[0].j}`);
+  for (const t of TABLES) parts.push(`"${t}":${(await q(`select json_group_array(json(${asJson(t)})) as j from ${t}`))[0].j}`);
   return `{"format":"${FORMAT}","version":${VERSION},"schema":${JSON.stringify(schema)},"exported_at":"${new Date().toISOString()}","tables":{${parts.join(',')}}}`;
 }
 // Completa a cópia lida do cofre, para passar pela mesma conferência das demais
@@ -51,12 +51,8 @@ export async function restoreBackup(db, b) {
   checkBackup(db, b);
   try {
     await db.tx(async q => {
-      await q(`truncate ${TABLES.join(', ')} restart identity`);
-      for (const t of TABLES) {
-        await q(`insert into ${t} ${t === 'change_log' ? 'overriding system value' : ''}
-                 select * from jsonb_populate_recordset(null::${t}, $1::jsonb)`, [JSON.stringify(b.tables[t])]);
-      }
-      await q("select setval(pg_get_serial_sequence('change_log', 'id'), coalesce((select max(id) from change_log), 0) + 1, false)");
+      await q(RECREATE);
+      for (const t of TABLES) await q(fromJson(t), [b.tables[t]]);
       if (!sameContent(await dump(q), b.tables)) throw new UserError('A conferência após a restauração falhou. Nada foi alterado.');
       await purgeHistory(q); // cópias antigas podem trazer histórico de registros já excluídos
     });
