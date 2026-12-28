@@ -35,29 +35,40 @@ async function api(method, path, body) {
 }
 function setState(s) { D = s; byId = new Map(D.items.map(i => [i.id, i])); }
 // Tira da página tudo o que veio dos registros. O que foi digitado e não gravado fica só na memória, para voltar depois da senha
-let typed = '';
+let typed = '', turn = 0;
 function wipe() {
-  $('app').hidden = true; clearTimeout(toastTimer); clearTimeout(searchTimer); searchRun++;
+  turn++; $('app').hidden = true; clearTimeout(toastTimer); clearTimeout(searchTimer); searchRun++;
   typed = $('capt').value || typed; $('capt').value = '';
   setState({ items: [], links: [] }); undo = null; query = ''; found = null; filter.context = '';
   for (const k of ['list', 'side', 'nav', 'toast']) $(k).innerHTML = '';
 }
-// Uma resposta atrasada não pode trocar a tela de quem já está entrando
-async function signedOut(note = '') {
-  if ($('app').hidden) return;
+// Cada pedido guarda a vez em que foi feito. Se a tela foi limpa enquanto ele corria, a resposta não é mais dela:
+// não repovoa a página, não avisa nada sobre a tela da senha e não derruba quem já entrou de novo
+const stale = t => t !== turn || $('app').hidden;
+const KEPT = ' O que você escreveu e não gravou volta depois da senha.';
+async function signedOut(note = '', t = turn) {
+  if (stale(t)) return;
   wipe(); await gate();
-  const kept = drafts.size || typed.trim() ? ' O que você escreveu e não gravou volta depois da senha.' : '', m = $('gate').querySelector('[data-form=login] .msg');
+  const kept = drafts.size || typed.trim() ? KEPT : '', m = $('gate').querySelector('[data-form=login] .msg');
   if (m && (note || kept)) { m.textContent = (note || 'Entre novamente para continuar.') + kept; m.classList.add('calma'); }
 }
-function problem(e) { if (e.status === 401) return signedOut(); toast(e.message, { error: true }); }
+function problem(e, t = turn) { if (e.status === 401) return signedOut('', t); toast(e.message, { error: true }); }
+// O que mudou fora desta tela: em outro aparelho, ou por um pedido que terminou depois de ela ser limpa
+async function reload() {
+  const t = turn; if (stale(t)) return;
+  try { const s = await api('GET', '/api/state'); if (stale(t)) return; setState(s); if (!document.activeElement?.closest('form')) refresh(); } catch (e) { problem(e, t); }
+}
 async function command(name, input, after) {
+  const t = turn;
   try {
     const r = await api('POST', '/api/command', { name, input });
+    if (stale(t)) { await reload(); return r; } // gravado: quem chamou precisa saber, mesmo sem tela
     setState(r.state); undo = r.undo ?? null; toast(r.message, { undo: !!undo });
     if (after) await after(r); return r;
-  } catch (e) { problem(e); return null; }
+  } catch (e) { problem(e, t); return null; }
 }
 function toast(m, { undo: u = false, error = false } = {}) {
+  if ($('app').hidden) return;
   const t = $('toast'); t.className = error ? 'err' : ''; t.hidden = false;
   t.innerHTML = `<span>${esc(m)}</span>` + (u ? '<button data-a="undo">Desfazer</button>' : error ? '<button data-a="hush">Fechar</button>' : '');
   clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, error ? 12000 : 7000);
@@ -263,16 +274,17 @@ const copiesNote = r => [
   r.large && 'O ARGOS passou da metade do tamanho que uma cópia pode ter para ser recuperada. Peça uma revisão desse limite antes que ele seja alcançado.',
 ].filter(Boolean).map(t => `<p class="flag">${t}</p>`).join('');
 async function loadCopies() {
-  try { const r = await api('GET', '/api/copies'), box = $('copies'); if (box) box.innerHTML = copiesNote(r); } catch (e) { if (e.status === 401) signedOut(); }
+  const t = turn;
+  try { const r = await api('GET', '/api/copies'), box = $('copies'); if (box) box.innerHTML = copiesNote(r); } catch (e) { if (e.status === 401) signedOut('', t); }
 }
 const when = s => new Date(s).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 function historyEntries(x, entries) {
   return `<ol class="hist">${entries.map(g => `<li><time datetime="${esc(g.at)}">${when(g.at)}</time><dl>${g.fields.map(f => f.field === 'archived_at' ? `<dt>${f.after ? 'Arquivado' : 'Restaurado do arquivo'}</dt>` : `<dt>${FIELD[f.field]}</dt><dd><del>${fieldValue(f.field, f.before)}</del><ins>${fieldValue(f.field, f.after)}</ins></dd>`).join('')}${g.links.map(l => linkChange(x.id, l)).join('')}</dl>${g.revertible && !x.archived_at ? `<button class="alt" data-a="revert" data-change="${g.change}">Voltar a como estava antes</button>` : ''}</li>`).join('')}<li><time datetime="${esc(x.created_at)}">${when(x.created_at)}</time><dl><dt>Criado</dt></dl></li></ol>`;
 }
 async function loadHistory(d) {
-  const x = byId.get(d.dataset.history), box = d.querySelector('div');
+  const x = byId.get(d.dataset.history), box = d.querySelector('div'), t = turn;
   try { const r = await api('GET', '/api/history?id=' + x.id); if (box.isConnected) box.innerHTML = historyEntries(x, r.entries); }
-  catch (e) { if (e.status === 401) return signedOut(); box.innerHTML = `<p class="msg">${esc(e.message)}</p>`; }
+  catch (e) { if (e.status === 401) return signedOut('', t); box.innerHTML = `<p class="msg">${esc(e.message)}</p>`; }
 }
 
 const SUB = {
@@ -333,7 +345,7 @@ function route() {
 }
 const go = to => { if (location.hash === '#' + to) route(); else location.hash = to; };
 const openItem = id => go(`${view.tab}/${id}`);
-const refresh = () => { if (view.id && !byId.has(view.id)) go(view.tab); else draw(); };
+const refresh = () => { if ($('app').hidden) return; if (view.id && !byId.has(view.id)) go(view.tab); else draw(); };
 
 // ---------- entrada no sistema ----------
 const ORBITS = `<svg viewBox="0 0 400 400" preserveAspectRatio="xMidYMid slice" fill="none" stroke="currentColor" aria-hidden="true"><g class="orb" opacity=".55"><circle cx="200" cy="200" r="180" stroke-width=".7"/><circle cx="200" cy="20" r="4" fill="#c2cbd5" stroke="none"/><circle cx="44" cy="290" r="2.5" fill="currentColor" stroke="none"/></g><g class="orb r" opacity=".75"><circle cx="200" cy="200" r="138" stroke-width=".8" stroke-dasharray="1 5"/><circle cx="338" cy="200" r="5" fill="currentColor" stroke="none"/></g><g class="orb" opacity=".9"><circle cx="200" cy="200" r="98" stroke-width=".8"/><circle cx="131" cy="131" r="3.5" fill="#c2cbd5" stroke="none"/></g><path d="M112 200C144 142 256 142 288 200 256 258 144 258 112 200Z" stroke-width="3" fill="#101827"/><circle cx="200" cy="200" r="34" stroke="#c2cbd5" stroke-width="1"/><circle cx="200" cy="200" r="17" fill="currentColor" stroke="none"/></svg>`;
@@ -372,13 +384,14 @@ const readBackup = async f => { const t = await textoCopia(f); try { return JSON
 async function checkFile(f) {
   const escolhida = () => f.elements.auto.value || f.elements.file.files[0], m = f.querySelector('.msg'), file = escolhida(), secret = f.elements.secret.value; m.textContent = ''; $('checked').hidden = true;
   if (!file) return;
+  const t = turn;
   try {
     const r = await api('POST', '/api/restore/check', { backup: await readBackup(f), secret });
     if (!f.isConnected || escolhida() !== file) return;
     if (r.needsSecret) { $('secret').hidden = false; f.elements.secret.focus(); return; }
     $('chk').innerHTML = `Cópia íntegra, feita em <b>${when(r.exported_at)}</b>, com ${plural(r.counts.item, 'item', 'itens')} e ${plural(r.counts.link, 'ligação', 'ligações')}. Hoje o ARGOS tem ${plural(D.items.length, 'item', 'itens')} e ${plural(D.links.length, 'ligação', 'ligações')}.`;
     $('checked').hidden = false;
-  } catch (e) { if (e.status === 401) signedOut(); else m.textContent = e.message; }
+  } catch (e) { if (e.status === 401) signedOut('', t); else m.textContent = e.message; }
 }
 
 // ---------- eventos ----------
@@ -411,7 +424,7 @@ document.addEventListener('input', e => {
   if (t.id === 'q') {
     query = t.value; clearTimeout(searchTimer); const run = ++searchRun;
     if (!query.trim()) { found = null; $('res').innerHTML = results(); return; }
-    searchTimer = setTimeout(async () => { try { const r = await api('GET', '/api/search?q=' + encodeURIComponent(query)); if (run === searchRun) { found = r.ids; if ($('res')) $('res').innerHTML = results(); } } catch (x) { problem(x); } }, 180);
+    searchTimer = setTimeout(async () => { const v = turn; try { const r = await api('GET', '/api/search?q=' + encodeURIComponent(query)); if (run === searchRun) { found = r.ids; if ($('res')) $('res').innerHTML = results(); } } catch (x) { problem(x, v); } }, 180);
   }
 });
 document.addEventListener('toggle', e => { if (e.target.dataset?.history && e.target.open) loadHistory(e.target); }, true);
@@ -432,7 +445,7 @@ const SUBMIT = {
   next: v => command('createAction', { title: v.title, project_id: view.id, sphere: byId.get(view.id).sphere }, refresh),
   edit(v, f) { return command('update', { ...(byId.get(view.id).type === 'action' ? actionInput(v) : v), id: view.id, seen: f.dataset.seen }, refresh); },
   destroy: v => command('destroy', { id: view.id, confirm: v.confirm }, () => go('ajustes/arquivo')),
-  async linkednote(v) { const to = view.id; const r = await command('createNote', { ...v, sphere: byId.get(to).sphere }); if (r) await command('link', { from_id: r.id, to_id: to, relation: byId.get(to).type === 'project' ? 'apoia' : 'relacionado' }, () => { toast('Nota guardada e ligada.'); refresh(); }); return r; },
+  async linkednote(v) { const to = view.id, { sphere, type } = byId.get(to); const r = await command('createNote', { ...v, sphere }); if (r) await command('link', { from_id: r.id, to_id: to, relation: type === 'project' ? 'apoia' : 'relacionado' }, () => { toast('Nota guardada e ligada.'); refresh(); }); return r; },
   createAction: v => command('createAction', actionInput(v), created), createProject: v => command('createProject', v, created), createArea: v => command('createArea', v, created), createNote: v => command('createNote', v, created),
 };
 const ACCESS = {
@@ -442,9 +455,9 @@ const ACCESS = {
   recover: async v => enter(await api('POST', '/api/recover', v)),
   password: async (v, f) => { const r = await api('POST', '/api/password', v); f.reset(); location.hash = 'ajustes'; await enter(r); },
   async restore(v, f) {
-    const backup = await readBackup(f);
+    const backup = await readBackup(f), t = turn;
     const r = await api('POST', '/api/restore', { password: v.password, secret: v.secret, backup });
-    drafts.clear(); undo = null; query = ''; found = null; setState(r.state); go('entrada'); toast(`Cópia restaurada: ${r.counts.item} itens e ${r.counts.link} ligações.`);
+    drafts.clear(); if (stale(t)) return reload(); undo = null; query = ''; found = null; setState(r.state); go('entrada'); toast(`Cópia restaurada: ${r.counts.item} itens e ${r.counts.link} ligações.`);
   },
 };
 document.addEventListener('submit', async e => {
@@ -453,12 +466,16 @@ document.addEventListener('submit', async e => {
   try {
     if (f.id === 'cap') {
       const t = $('capt').value; if (!t.trim()) return $('capt').focus();
-      if (await command('capture', { text: t, sphere: filter.sphere || 'pessoal' }, () => { drawNav(); drawList(); }) && $('capt').value === t) $('capt').value = '';
+      if (await command('capture', { text: t, sphere: filter.sphere || 'pessoal' }, () => { drawNav(); drawList(); })) {
+        if ($('capt').value === t) $('capt').value = '';
+        // Gravou depois de a tela ser limpa: o texto não volta, e a tela da senha deixa de prometer isso
+        if (typed === t) { typed = ''; const m = $('gate').querySelector('.msg'); if (m && !drafts.size) m.textContent = m.textContent.replace(KEPT, ''); }
+      }
       $('capt').focus();
     } else if (ACCESS[kind]) {
-      const m = f.querySelector('.msg'); m.textContent = '';
+      const m = f.querySelector('.msg'), t = turn; m.textContent = '';
       m.classList.add('calma'); if (kind !== 'kept') m.textContent = 'Aguarde. Pode levar alguns segundos.';
-      try { await ACCESS[kind](formData(f), f); m.textContent = ''; } catch (x) { m.classList.remove('calma'); if (x.status === 401) signedOut(); else m.textContent = x.message; }
+      try { await ACCESS[kind](formData(f), f); m.textContent = ''; } catch (x) { m.classList.remove('calma'); if (x.status === 401) signedOut('', t); else m.textContent = x.message; }
     } else if (SUBMIT[kind]) {
       const key = f.dataset.key, d = drafts.get(key); drafts.delete(key);
       if (!await SUBMIT[kind](formData(f), f)) { if (d) drafts.set(key, d); }
@@ -473,14 +490,14 @@ const IDLE = 5 * 60_000; // o mesmo prazo de server/auth.js
 let used = Date.now(), told = used;
 for (const t of ['pointerdown', 'pointermove', 'keydown', 'input', 'wheel', 'touchmove']) addEventListener(t, () => { if (Math.abs(Date.now() - used) < IDLE) used = Date.now(); }, { capture: true, passive: true });
 async function watch() {
-  if ($('app').hidden) return;
+  const t = turn; if ($('app').hidden) return;
   if (Math.abs(Date.now() - used) >= IDLE) {
     $('app').style.display = 'none';
     // O prazo que vale é o do servidor, que pode terminar segundos depois, ou bem depois se outra aba está em uso
     try { const s = await api('GET', '/api/session'); if (s.signedIn) { used = told = Date.now() - (IDLE - s.left); return; } } catch { /* sem resposta: bloqueia */ } finally { $('app').style.display = ''; }
-    return signedOut('O ARGOS bloqueou após cinco minutos sem uso.');
+    return signedOut('O ARGOS bloqueou após cinco minutos sem uso.', t);
   }
-  if (used > told) { told = used; await api('POST', '/api/active', {}).catch(e => { if (e.status === 401) return signedOut(); }); }
+  if (used > told) { told = used; await api('POST', '/api/active', {}).catch(e => { if (e.status === 401) return signedOut('', t); }); }
 }
 setInterval(watch, 5000);
 for (const t of ['pageshow', 'focus']) addEventListener(t, watch);
@@ -489,8 +506,7 @@ document.addEventListener('resume', watch);
 document.addEventListener('visibilitychange', async () => {
   if (document.hidden) return;
   await watch();
-  if ($('app').hidden || drafts.size) return;
-  try { setState(await api('GET', '/api/state')); if (!document.activeElement?.closest('form')) refresh(); } catch (e) { problem(e); }
+  if (!drafts.size) await reload();
 });
 const narrow = matchMedia('(max-width:820px)'), hint = () => { $('capt').placeholder = narrow.matches ? 'Anote aqui' : 'O que está na sua cabeça?'; };
 narrow.addEventListener('change', hint); hint();
@@ -540,10 +556,10 @@ function saidasHtml() {
 }
 const verificarHtml = () => `<details id="verif"><summary>Verificar a recuperação de uma cópia</summary><p class="mt">Primeiro guarde o arquivo fora do celular e confirme acima. Depois escolha-o aqui, de onde ele está guardado. O ARGOS não consegue conferir de onde o arquivo veio. O ARGOS o abre com a senha digitada e refaz a restauração inteira em ensaio, sem alterar seus dados.</p><form class="f" data-form="verificar"><label>Arquivo .argos<input type="file" name="file" required></label><label>Senha ou código de recuperação<input type="password" name="secret" autocomplete="off" maxlength="200" required></label><p class="msg" role="alert"></p><div><button class="alt">Verificar</button></div></form></details>`;
 function atualizarSaidas() { if ($('app').hidden) return; if ($('externa')) { $('externa').textContent = externaTexto(); $('saidas').innerHTML = saidasHtml(); } drawList(); }
-CLICK.guardei = async b => { try { await argosLocal.guardei(b.dataset.r); atualizarSaidas(); } catch (e) { problem(e); } };
-CLICK.excluiCopia = async b => { try { await argosLocal.exclui(b.dataset.r); atualizarSaidas(); } catch (e) { problem(e); } };
+CLICK.guardei = async b => { const t = turn; try { await argosLocal.guardei(b.dataset.r); atualizarSaidas(); } catch (e) { problem(e, t); } };
+CLICK.excluiCopia = async b => { const t = turn; try { await argosLocal.exclui(b.dataset.r); atualizarSaidas(); } catch (e) { problem(e, t); } };
 ACCESS.verificar = async (v, f) => {
-  const r = await argosLocal.verificar(await textoCopia(f), v.secret); f.reset(); atualizarSaidas();
+  const t = turn, r = await argosLocal.verificar(await textoCopia(f), v.secret); f.reset(); atualizarSaidas(); if (stale(t)) return;
   toast(`Recuperação verificada: cópia de ${when(r.feita)}, com ${plural(r.counts.item, 'item', 'itens')} e ${plural(r.counts.link, 'ligação', 'ligações')}. ${r.atual ? 'É igual ao conteúdo atual.' : 'O conteúdo atual tem alterações depois dela.'}`);
 };
 
@@ -568,14 +584,14 @@ document.addEventListener('change', e => {
 // Exportar: o Android abre a tela para escolher onde guardar
 document.addEventListener('click', async e => {
   const a = e.target.closest('a[download]'); if (!a) return;
-  e.preventDefault(); if (a.dataset.ocupado) return; a.dataset.ocupado = '1';
+  e.preventDefault(); if (a.dataset.ocupado) return; a.dataset.ocupado = '1'; const t = turn;
   try {
     const r = await argosLocal.exportar(a.getAttribute('href'));
     if (r.resultado === 'entregue') toast('Arquivo entregue ao navegador. Confira em Downloads, guarde-o fora do celular e só então verifique a recuperação.'); else if (r.resultado === 'conferido') toast(r.completa ? 'Cópia gerada e conferida.' : 'Texto exportado, sem criptografia.');
     else if (r.resultado === 'sem-conferencia') toast('O arquivo foi gravado, mas não pôde ser relido para conferência. Exporte de novo em Downloads para ter certeza.', { error: true });
     else if (r.resultado === 'falhou') toast('A exportação falhou, e o arquivo criado não serve. ' + (r.detalhe ?? ''), { error: true });
     atualizarSaidas();
-  } catch (x) { problem(x); } finally { delete a.dataset.ocupado; }
+  } catch (x) { problem(x, t); } finally { delete a.dataset.ocupado; }
 });
 
 gate();

@@ -33,7 +33,7 @@ try {
         } catch (e) { window.argosExportado(id, e.code === 'declined' ? 'cancelado' : 'falhou', ['unavailable', 'host_unavailable'].includes(e.code) ? 'Abra esta página no Chrome do celular para salvar o arquivo.' : 'Tente de novo em instantes.'); }
       },
       copiar: t => navigator.clipboard.writeText(t).then(() => true, () => false),
-      info: () => JSON.stringify({ versao: '0.1-navegador.6', modelo: navigator.userAgentData?.platform ?? 'navegador', android: 'navegador', memoriaMB: (navigator.deviceMemory ?? 0) * 1024, quedas: 'não medido no navegador', protegido: guardado, programa }),
+      info: () => JSON.stringify({ versao: '0.1-navegador.7', modelo: navigator.userAgentData?.platform ?? 'navegador', android: 'navegador', memoriaMB: (navigator.deviceMemory ?? 0) * 1024, quedas: 'não medido no navegador', protegido: guardado, programa }),
       ondeGuardar: 'O navegador salva o arquivo em Downloads. Depois, envie-o para fora do celular.', quandoSome: 'os dados do navegador forem limpos',
     };
     await import('./local.js');
