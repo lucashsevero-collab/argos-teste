@@ -98,9 +98,10 @@ summary{min-height:44px;padding:10px 0;font-weight:600;cursor:pointer;color:var(
 #toast{bottom:calc(84px + env(safe-area-inset-bottom));width:max-content}
 }
 @media(prefers-reduced-motion:no-preference){#toast{animation:up .18s ease-out}@keyframes up{from{opacity:0}}#gate .orb{transform-origin:200px 200px;animation:turn 90s linear infinite}#gate .orb.r{animation-direction:reverse;animation-duration:140s}@keyframes turn{to{transform:rotate(360deg)}}}
+.msg.calma{color:inherit}
 
 /* Aplicativo Android */
-.msg.calma{color:inherit}.aviso{border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin:0 0 14px}.aviso p{margin:0 0 10px}
+.aviso{border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin:0 0 14px}.aviso p{margin:0 0 10px}
 .info{margin:14px 0;display:grid;gap:2px}.info dt{color:var(--soft);font-size:14px}.info dd{margin:0 0 10px;overflow-wrap:anywhere}
 #gate .go+.txt{margin-left:8px}
 .saida{border-top:1px solid var(--line);padding:12px 0}.saida ul{list-style:none;margin:6px 0 10px;padding:0}.saida .falta{color:var(--soft)}

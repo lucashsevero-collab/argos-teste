@@ -34,8 +34,21 @@ async function api(method, path, body) {
   return v;
 }
 function setState(s) { D = s; byId = new Map(D.items.map(i => [i.id, i])); }
+// Tira da página tudo o que veio dos registros. O que foi digitado e não gravado fica só na memória, para voltar depois da senha
+let typed = '';
+function wipe() {
+  $('app').hidden = true; clearTimeout(toastTimer); clearTimeout(searchTimer); searchRun++;
+  typed = $('capt').value || typed; $('capt').value = '';
+  setState({ items: [], links: [] }); undo = null; query = ''; found = null; filter.context = '';
+  for (const k of ['list', 'side', 'nav', 'toast']) $(k).innerHTML = '';
+}
 // Uma resposta atrasada não pode trocar a tela de quem já está entrando
-const signedOut = () => { if (!$('app').hidden) gate(); };
+async function signedOut(note = '') {
+  if ($('app').hidden) return;
+  wipe(); await gate();
+  const kept = drafts.size || typed.trim() ? ' O que você escreveu e não gravou volta depois da senha.' : '', m = $('gate').querySelector('[data-form=login] .msg');
+  if (m && (note || kept)) { m.textContent = (note || 'Entre novamente para continuar.') + kept; m.classList.add('calma'); }
+}
 function problem(e) { if (e.status === 401) return signedOut(); toast(e.message, { error: true }); }
 async function command(name, input, after) {
   try {
@@ -241,11 +254,13 @@ function linkChange(id, { before: b, after: a }) {
 }
 // Cópias internas que não estão íntegras com a senha em vigor
 const copiesNote = r => [
-  r.pending && `${plural(r.pending, 'cópia interna ainda abre', 'cópias internas ainda abrem')} só com uma senha anterior. O ARGOS tentará concluir a troca sozinho.`,
-  r.blocked && `${plural(r.blocked, 'cópia interna continua abrindo', 'cópias internas continuam abrindo')} só com uma senha anterior, porque a versão recifrada não serve. ${r.blocked === 1 ? 'Sai' : 'Saem'} em até sete dias.`,
-  r.foreign && `${plural(r.foreign, 'cópia interna foi feita', 'cópias internas foram feitas')} com outra senha e só ${r.foreign === 1 ? 'abre' : 'abrem'} com ela. ${r.foreign === 1 ? 'Sai' : 'Saem'} em até sete dias.`,
+  r.unlisted && 'A pasta das cópias internas não pôde ser lida agora. Por isso, o ARGOS não sabe se alguma ainda está com uma senha anterior.',
+  r.pending && `${plural(r.pending, 'cópia interna ainda está', 'cópias internas ainda estão')} com uma senha anterior. O ARGOS tentará concluir a troca sozinho.`,
+  r.blocked && `${plural(r.blocked, 'cópia interna continua', 'cópias internas continuam')} com uma senha anterior, porque a versão recifrada não serve. O ARGOS não conferiu se ${r.blocked === 1 ? 'ela ainda abre' : 'elas ainda abrem'}. ${r.blocked === 1 ? 'Sai' : 'Saem'} em até sete dias.`,
+  r.foreign && `${plural(r.foreign, 'cópia interna foi feita', 'cópias internas foram feitas')} com outra senha. O ARGOS não conferiu se ${r.foreign === 1 ? 'ela ainda abre' : 'elas ainda abrem'}. ${r.foreign === 1 ? 'Sai' : 'Saem'} em até sete dias.`,
   r.damaged && `${plural(r.damaged, 'cópia interna está danificada e não serve', 'cópias internas estão danificadas e não servem')} para recuperar os dados. ${r.damaged === 1 ? 'Sai' : 'Saem'} em até sete dias.`,
   r.unread && `${plural(r.unread, 'cópia interna não pôde ser lida', 'cópias internas não puderam ser lidas')} agora. O ARGOS tentará de novo.`,
+  r.large && 'O ARGOS passou da metade do tamanho que uma cópia pode ter para ser recuperada. Peça uma revisão desse limite antes que ele seja alcançado.',
 ].filter(Boolean).map(t => `<p class="flag">${t}</p>`).join('');
 async function loadCopies() {
   try { const r = await api('GET', '/api/copies'), box = $('copies'); if (box) box.innerHTML = copiesNote(r); } catch (e) { if (e.status === 401) signedOut(); }
@@ -340,17 +355,19 @@ function recoverForm() {
 // Depois de criar o acesso, recuperar ou trocar a senha: o código aparece uma única vez
 async function enter(r) {
   if (!r.recovery) return start();
-  $('app').hidden = $('toast').hidden = true;
+  wipe(); $('toast').hidden = true; // esta tela não some por falta de uso, mas nada dos registros fica atrás dela
   $('gate').innerHTML = `${ORBITS}<form class="f" data-form="kept"><h1>Guarde este código</h1><p>Seus dados estão criptografados. Se você esquecer a senha, este código é a única forma de recuperar o acesso. Ele não será mostrado de novo.</p><p id="code" tabindex="-1">${esc(r.recovery)}</p><p>Anote em papel ou em um gerenciador de senhas, fora deste celular.</p>${copiesNote(r)}<label class="ck"><input type="checkbox" required>Guardei o código em lugar seguro</label><p class="msg" role="status"></p><div class="acts"><button class="go">Continuar</button><button type="button" class="alt" data-a="copyCode">Copiar</button></div></form>`;
   $('code').focus();
 }
 async function start() {
   try { setState(await api('GET', '/api/state')); } catch (e) { return e.status === 401 ? gate() : ($('gate').innerHTML = `${ORBITS}<form class="f"><h1>ARGOS</h1><p>${esc(e.message)}</p><div><button type="button" class="go" data-a="retry">Tentar de novo</button></div></form>`); }
-  $('gate').innerHTML = ''; $('app').hidden = false; route();
+  $('gate').innerHTML = ''; $('app').hidden = false; $('capt').value ||= typed; typed = ''; used = told = Date.now(); route();
 }
 
 // ---------- cópias ----------
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+const MAX_FILE = 25 * 1024 * 1024; // o mesmo limite de server/backup.js, conferido antes de carregar o arquivo
+const checkSize = file => { if (file?.size > MAX_FILE) throw new ApiError('Este arquivo é grande demais para uma cópia do ARGOS: o limite é de 25 MB. Nada foi alterado.'); };
 const readBackup = async f => { const t = await textoCopia(f); try { return JSON.parse(t); } catch { throw new ApiError('Este arquivo não é uma cópia do ARGOS.'); } };
 async function checkFile(f) {
   const escolhida = () => f.elements.auto.value || f.elements.file.files[0], m = f.querySelector('.msg'), file = escolhida(), secret = f.elements.secret.value; m.textContent = ''; $('checked').hidden = true;
@@ -381,7 +398,7 @@ const CLICK = {
   recover: () => recoverForm(),
   async copyCode() { try { await navigator.clipboard.writeText($('code').textContent); gateNote('Código copiado. Cole em um lugar seguro, fora deste computador.'); } catch { gateNote('Não foi possível copiar. Anote o código à mão.'); } },
   async undo() { const u = undo; undo = null; if (u) await command(u.name, u.input, r => { undo = null; toast(r.message); if (u.name === 'undoClarify') go('entrada/' + u.input.id); else if (byId.get(view.id)?.archived_at && u.name === 'archive') go(view.tab); else refresh(); }); },
-  async logout() { try { await api('POST', '/api/logout', {}); } catch (e) { if (e.status !== 401) return problem(e); } drafts.clear(); setState({ items: [], links: [] }); $('list').innerHTML = $('side').innerHTML = ''; query = ''; found = null; undo = null; gate(); },
+  async logout() { try { await api('POST', '/api/logout', {}); } catch (e) { if (e.status !== 401) return problem(e); } drafts.clear(); wipe(); await gate(); },
 };
 document.addEventListener('click', async e => {
   const b = e.target.closest('[data-a]'); if (!b || b.disabled) return;
@@ -449,10 +466,30 @@ document.addEventListener('submit', async e => {
   } finally { if (btn) btn.disabled = false; }
 });
 addEventListener('hashchange', () => { if (!$('app').hidden) route(); });
-addEventListener('beforeunload', e => { if (drafts.size || $('capt').value.trim()) e.preventDefault(); });
+addEventListener('beforeunload', e => { if (drafts.size || $('capt').value.trim() || typed.trim()) e.preventDefault(); });
+// ---------- bloqueio por falta de uso ----------
+// Quem decide é o servidor, que conta o tempo de cada acesso. A tela avisa que está em uso e, passado o prazo, some antes de perguntar
+const IDLE = 5 * 60_000; // o mesmo prazo de server/auth.js
+let used = Date.now(), told = used;
+for (const t of ['pointerdown', 'pointermove', 'keydown', 'input', 'wheel', 'touchmove']) addEventListener(t, () => { if (Math.abs(Date.now() - used) < IDLE) used = Date.now(); }, { capture: true, passive: true });
+async function watch() {
+  if ($('app').hidden) return;
+  if (Math.abs(Date.now() - used) >= IDLE) {
+    $('app').style.display = 'none';
+    // O prazo que vale é o do servidor, que pode terminar segundos depois, ou bem depois se outra aba está em uso
+    try { const s = await api('GET', '/api/session'); if (s.signedIn) { used = told = Date.now() - (IDLE - s.left); return; } } catch { /* sem resposta: bloqueia */ } finally { $('app').style.display = ''; }
+    return signedOut('O ARGOS bloqueou após cinco minutos sem uso.');
+  }
+  if (used > told) { told = used; await api('POST', '/api/active', {}).catch(e => { if (e.status === 401) return signedOut(); }); }
+}
+setInterval(watch, 5000);
+for (const t of ['pageshow', 'focus']) addEventListener(t, watch);
+document.addEventListener('resume', watch);
 // Ao voltar à janela, busca o que mudou em outro aparelho, sem interromper quem está escrevendo
 document.addEventListener('visibilitychange', async () => {
-  if (document.hidden || $('app').hidden || drafts.size) return;
+  if (document.hidden) return;
+  await watch();
+  if ($('app').hidden || drafts.size) return;
   try { setState(await api('GET', '/api/state')); if (!document.activeElement?.closest('form')) refresh(); } catch (e) { problem(e); }
 });
 const narrow = matchMedia('(max-width:820px)'), hint = () => { $('capt').placeholder = narrow.matches ? 'Anote aqui' : 'O que está na sua cabeça?'; };
@@ -467,6 +504,7 @@ async function textoCopia(f) {
   const auto = f.elements.auto?.value, file = f.elements.file.files[0];
   if (auto) { const t = argosLocal.lerCopia(auto); if (t == null) throw new ApiError('Esta cópia não pôde ser lida.'); return t; }
   if (!file) throw new ApiError('Escolha a cópia.');
+  checkSize(file);
   try { return await file.text(); } catch { throw new ApiError('O arquivo não pôde ser lido. Se ele está na nuvem, baixe-o para o celular e tente de novo.'); }
 }
 function externaTexto() {
@@ -476,7 +514,9 @@ function externaTexto() {
 const irCopia = (texto, botao) => `<div class="aviso"><p>${texto}</p><button class="alt" data-a="go" data-to="ajustes/copia">${botao}</button></div>`;
 const avisoCopia = () => {
   const x = argosLocal.externa();
-  if (x.temProtegida) return x.vencidas ? irCopia(`${plural(x.vencidas, 'cópia exportada passou', 'cópias exportadas passaram')} de sete dias e ${x.vencidas === 1 ? 'deve ser excluída' : 'devem ser excluídas'}.`, 'Ver cópias') : '';
+  // Discreto de propósito: informa, sem cobrar a cada captura
+  const mudou = x.mudou ? `<p class="sub" id="mudou">O ARGOS mudou depois da última cópia protegida, de ${when(x.protegidaEm)}.</p>` : '';
+  if (x.temProtegida) return mudou + (x.vencidas ? irCopia(`${plural(x.vencidas, 'cópia exportada passou', 'cópias exportadas passaram')} de sete dias e ${x.vencidas === 1 ? 'deve ser excluída' : 'devem ser excluídas'}.`, 'Ver cópias') : '');
   if (!x.em) return irCopia(`Ainda não há cópia fora deste celular. Se o celular for perdido, ou ${argosLocal.quandoSome}, os dados se perdem.`, 'Exportar cópia');
   if (x.recente) return irCopia('A última cópia exportada ainda não protege seus dados. Guarde-a fora do celular e depois verifique a recuperação.', 'Concluir');
   return irCopia('Há mais de sete dias não há uma cópia nova, guardada fora deste celular e verificada.', 'Exportar cópia');
@@ -499,7 +539,7 @@ function saidasHtml() {
   return `<h3 class="sec">Cópias exportadas</h3>${vencidas ? `<p class="flag">${boa ? 'As cópias com mais de sete dias devem ser excluídas de vez: no Drive, também da lixeira, e na pasta Downloads. Apague somente os arquivos indicados abaixo.' : 'Há cópia com mais de sete dias, mas nenhuma mais nova foi guardada fora do celular e verificada. Não a exclua ainda: antes, exporte, guarde e verifique uma cópia nova.'}</p>` : ''}${l.map(s => `<div class="saida"><b>${esc(s.nome)}</b><ul>${passo(true, s.conferida === false ? `Entregue ao navegador em ${when(s.em)}. O ARGOS não sabe se o arquivo chegou a Downloads` : 'Gerada em ' + when(s.em))}${passo(s.guardada, s.guardada ? 'Guardada fora do celular, confirmado por você em ' + when(s.guardada) : 'Falta guardar fora do celular')}${passo(s.verificada > s.guardada, s.verificada > s.guardada ? `Aberta e verificada em ${when(s.verificada)}, do lugar que você escolheu` : s.verificada ? 'Falta verificar de novo, a partir de onde ela foi guardada' : 'Falta verificar a recuperação, a partir de onde ela foi guardada')}</ul>${s.vencida ? `<p class="flag">Passou de sete dias.</p>${boa ? `<button class="alt" data-a="excluiCopia" data-r="${s.resumo}">Já excluí esta cópia de todos os lugares</button>` : ''}` : s.guardada ? '' : `<button class="alt" data-a="guardei" data-r="${s.resumo}">Já enviei para fora do celular</button>`}</div>`).join('')}`;
 }
 const verificarHtml = () => `<details id="verif"><summary>Verificar a recuperação de uma cópia</summary><p class="mt">Primeiro guarde o arquivo fora do celular e confirme acima. Depois escolha-o aqui, de onde ele está guardado. O ARGOS não consegue conferir de onde o arquivo veio. O ARGOS o abre com a senha digitada e refaz a restauração inteira em ensaio, sem alterar seus dados.</p><form class="f" data-form="verificar"><label>Arquivo .argos<input type="file" name="file" required></label><label>Senha ou código de recuperação<input type="password" name="secret" autocomplete="off" maxlength="200" required></label><p class="msg" role="alert"></p><div><button class="alt">Verificar</button></div></form></details>`;
-function atualizarSaidas() { if ($('externa')) { $('externa').textContent = externaTexto(); $('saidas').innerHTML = saidasHtml(); } drawList(); }
+function atualizarSaidas() { if ($('app').hidden) return; if ($('externa')) { $('externa').textContent = externaTexto(); $('saidas').innerHTML = saidasHtml(); } drawList(); }
 CLICK.guardei = async b => { try { await argosLocal.guardei(b.dataset.r); atualizarSaidas(); } catch (e) { problem(e); } };
 CLICK.excluiCopia = async b => { try { await argosLocal.exclui(b.dataset.r); atualizarSaidas(); } catch (e) { problem(e); } };
 ACCESS.verificar = async (v, f) => {
@@ -514,7 +554,7 @@ function recuperarForm(existe) {
 CLICK.recuperar = async () => recuperarForm((await api('GET', '/api/session')).configured);
 CLICK.copyCode = async () => gateNote(await argosLocal.copiar($('code').textContent) ? 'Código copiado. Cole em um lugar seguro, fora deste celular.' : 'Não foi possível copiar. Anote o código à mão.');
 ACCESS.recuperar = async v => {
-  const f = $('gate').querySelector('form'), r = await api('POST', '/api/recuperar', { texto: await textoCopia(f), segredo: v.secret });
+  const f = $('gate').querySelector('form'), r = await api('POST', '/api/recuperar', { texto: await textoCopia(f), segredo: v.secret, interna: !!v.auto });
   drafts.clear();
   if (r.via === 'senha') return enter(await api('POST', '/api/login', { username: r.username, password: v.secret }));
   recoverForm(); const g = $('gate').querySelector('form'); g.elements.code.value = v.secret; g.elements.next.focus();

@@ -1,7 +1,7 @@
 // O ARGOS inteiro dentro do aplicativo: as mesmas regras do servidor, sem servidor e sem rede.
 import { PASTA, createHash, readFile, ultima } from './node.js';
 import { aquecer } from './sqlite.js';
-import { checkBackup, restoreBackup, withSum } from './server/backup.js';
+import { checkBackup, LIMIT, restoreBackup, tooLarge, withSum } from './server/backup.js';
 import { isSealed, unlockKey, unseal } from './server/cifra.js';
 import { openVault } from './server/cofre.js';
 import { UserError } from './server/commands.js';
@@ -34,14 +34,19 @@ window.fetch = (path, init) => (typeof path === 'string' && path.startsWith('/ap
 // ---------- recuperar a partir de uma cópia, sem precisar entrar antes ----------
 const NOME = /^(diaria|antes-de-restaurar)-(\d{4}-\d\d-\d\d)(?:T(\d\d)-(\d\d)-\d\d-\d{3}Z)?\.argos$/;
 const responder = (v, status = 200) => new Response(JSON.stringify(v), { status, headers: { 'Content-Type': 'application/json' } });
-async function recuperar({ texto, segredo }) {
+const naoAbre = m => Object.assign(new UserError(m), { wrongSecret: true });
+// interna: cópia deste celular, que não passa pelos limites dos arquivos de fora
+async function recuperar({ texto, segredo, interna }) {
   try {
+    if (!interna && texto.length > LIMIT.file) throw tooLarge();
     let f; try { f = JSON.parse(texto); } catch { throw new UserError('Este arquivo não é uma cópia do ARGOS, ou está incompleto.'); }
     if (!isSealed(f)) throw new UserError(f?.format === 'argos-backup' ? 'Esta é uma cópia antiga, sem criptografia. Crie o acesso e use Ajustes, Exportar e restaurar.' : 'Este arquivo não é uma cópia do ARGOS.');
-    let via = 'senha', k = await unlockKey(f, segredo, ['senha']);
-    if (!k) { via = 'codigo'; k = await unlockKey(f, segredo, ['codigo']); }
-    if (!k) throw new UserError('A senha ou o código não abre esta cópia. Use os que valiam quando ela foi feita.');
-    let c; try { c = await unseal(f, k.key); if (typeof c.username !== 'string') throw 0; } catch { throw new UserError('A cópia está danificada. Nada foi alterado.'); }
+    let via = 'senha'; const k = await handler.auth.tryCopy(async () => {
+      const a = await unlockKey(f, segredo, ['senha']); if (a) return a;
+      via = 'codigo'; const b = await unlockKey(f, segredo, ['codigo']); if (b) return b;
+      throw naoAbre('A senha ou o código não abre esta cópia. Use os que valiam quando ela foi feita.');
+    });
+    let c; try { c = await unseal(f, k.key, interna ? undefined : LIMIT.content); if (typeof c.username !== 'string') throw 0; } catch (e) { throw e.tooBig ? tooLarge() : new UserError('A cópia está danificada. Nada foi alterado.'); }
     // Só troca o arquivo atual depois de abrir a cópia inteira em um banco à parte
     const db = await openDb();
     try { const b = withSum(c.backup); checkBackup(db, b); await restoreBackup(db, b); } finally { await db.close(); }
@@ -97,11 +102,17 @@ async function exportar(path) {
 }
 const marcar = (resumo, dados) => anotar(saidas.map(s => (s.resumo === resumo ? { ...s, ...dados } : s)));
 // Abre a cópia do zero, com o segredo digitado, e a restaura inteira em uma transação que é desfeita no fim
+// Verificar conta como uso, e o cofre não fecha no meio
 async function verificar(texto, segredo) {
+  if (!handler.auth.session(cookie.split('=')[1], true)) throw Object.assign(new Error('Entre novamente para continuar.'), { status: 401 });
+  return handler.auth.during(() => conferir(texto, segredo));
+}
+async function conferir(texto, segredo) {
+  if (texto.length > LIMIT.file) throw tooLarge();
   let f; try { f = JSON.parse(texto); } catch { /* tratado abaixo */ }
   if (!isSealed(f)) throw new UserError('Este arquivo não é uma cópia completa do ARGOS.');
-  const k = await unlockKey(f, segredo); if (!k) throw new UserError('A senha ou o código não abre esta cópia.');
-  let b; try { b = withSum((await unseal(f, k.key)).backup); } catch { throw new UserError('A cópia está danificada e não serve para recuperar os dados.'); }
+  const k = await handler.auth.tryCopy(async () => { const a = await unlockKey(f, segredo); if (!a) throw naoAbre('A senha ou o código não abre esta cópia.'); return a; });
+  let b; try { b = withSum((await unseal(f, k.key, LIMIT.content)).backup); } catch (e) { throw e.tooBig ? tooLarge() : new UserError('A cópia está danificada e não serve para recuperar os dados.'); }
   const fim = Symbol('desfazer');
   const counts = await restoreBackup({ tx: fn => vault.db.tx(async q => { await fn(q); throw fim; }).catch(e => { if (e !== fim) throw e; }) }, b);
   const resumo = sha(texto), conhecida = saidas.some(s => s.resumo === resumo), verificada = new Date().toISOString();
@@ -117,7 +128,7 @@ window.argosLocal = {
   saidas: () => saidas.map(s => ({ ...s, vencida: vencida(s), protegida: protegida(s) })),
   guardei: resumo => marcar(resumo, { guardada: new Date().toISOString() }),
   exclui: resumo => anotar(saidas.filter(s => s.resumo !== resumo)),
-  externa: () => { const u = saidas[0], pendente = u?.resumo !== resumoAtual(); return { em: u?.em ?? null, pendente, recente: !!u && !vencida(u), vencidas: saidas.filter(vencida).length, temProtegida: saidas.some(protegida) }; },
+  externa: () => { const u = saidas[0], pendente = u?.resumo !== resumoAtual(), boas = saidas.filter(protegida).sort((a, b) => b.em.localeCompare(a.em)), protegidaEm = boas[0]?.em ?? null, mudou = boas.length > 0 && !boas.some(s => s.resumo === resumoAtual()); return { em: u?.em ?? null, pendente, recente: !!u && !vencida(u), vencidas: saidas.filter(vencida).length, temProtegida: saidas.some(protegida), protegidaEm, mudou }; },
   copias: () => JSON.parse(N.listar('copias')).map(n => [n, NOME.exec(n)]).filter(([, m]) => m)
     .map(([nome, m]) => ({ nome, antes: m[1] !== 'diaria', dia: m[2], quando: m[3] ? new Date(`${m[2]}T${m[3]}:${m[4]}Z`).toISOString() : null }))
     .sort((a, b) => (b.quando ?? b.dia + 'T99').localeCompare(a.quando ?? a.dia + 'T99')),
@@ -129,6 +140,7 @@ window.argosLocal = {
 // ---------- funcionamento ----------
 const cuidar = () => vault.refreshCopy().then(() => handler.auth.lockIfIdle()).catch(e => console.error('A cópia automática falhou:', e.message));
 setInterval(cuidar, 300_000);
+setInterval(() => handler.auth.lockIfIdle().catch(e => console.error('O bloqueio falhou:', e.message)), 15_000);
 document.addEventListener('visibilitychange', () => { if (document.hidden) cuidar(); });
 
 const aviso = (titulo, texto) => { const g = document.getElementById('gate'); g.innerHTML = '<form class="f"><h1></h1><p></p></form>'; g.querySelector('h1').textContent = titulo; g.querySelector('p').textContent = texto; };
