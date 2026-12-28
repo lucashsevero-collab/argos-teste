@@ -47,7 +47,7 @@ export function createHandler(vault) {
   const auth = createAuth(vault);
   const cookie = (req, t, age = SESSION_DAYS * 86400) => ({ 'Set-Cookie': `argos=${t}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${age}${req.socket.encrypted ? '; Secure' : ''}` });
   // O código de recuperação só aparece nesta resposta
-  const enter = (req, { token, recovery }) => ({ $headers: cookie(req, token), ok: true, recovery });
+  const enter = (req, { token, ...rest }) => ({ $headers: cookie(req, token), ok: true, ...rest });
   const copyIn = async body => {
     const backup = await vault.openCopy(body.backup, body.secret);
     return backup && { backup, ...checkBackup(vault.db, backup) };
@@ -68,6 +68,7 @@ export function createHandler(vault) {
     'POST /api/logout': async ({ req }) => { await auth.logout(cookieToken(req)); return { $headers: cookie(req, 'x', 0), ok: true }; },
     'POST /api/password': async ({ req, body }) => enter(req, await auth.changePassword(body.current, body.next)),
     'GET /api/state': () => readState(vault.db),
+    'GET /api/copies': () => vault.copiesState(),
     'GET /api/search': async ({ url }) => ({ ids: await search(vault.db, url.searchParams.get('q') ?? '') }),
     'POST /api/command': async ({ body }) => ({ ...await run(vault.db, body.name, body.input), state: await readState(vault.db) }),
     // A cópia sai criptografada, com a senha e o código em vigor

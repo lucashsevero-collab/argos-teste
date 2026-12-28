@@ -46,13 +46,26 @@ async function recuperar({ texto, segredo }) {
     const db = await openDb();
     try { const b = withSum(c.backup); checkBackup(db, b); await restoreBackup(db, b); } finally { await db.close(); }
     await vault.lock();
-    if (N.existe('cofre.argos')) falhou(await N.renomear('cofre.argos', `copias/antes-de-restaurar-${new Date().toISOString().replace(/[:.]/g, '-')}.argos`));
-    falhou(await N.gravar('cofre.argos.tmp', texto)); falhou(await N.renomear('cofre.argos.tmp', 'cofre.argos'));
+    await trocarCofre(texto);
     await montar();
     return responder({ username: c.username, via });
   } catch (e) {
     if (!(e instanceof UserError)) console.error(e);
     return responder({ error: e instanceof UserError ? e.message : 'Não foi possível recuperar. ' + (e.message ?? '') }, 422);
+  }
+}
+// O cofre atual só sai do lugar na última operação, que é atômica. Antes dela, qualquer falha ou queda deixa tudo como estava
+async function trocarCofre(texto) {
+  const novo = 'cofre.argos.tmp', antes = `copias/antes-de-restaurar-${new Date().toISOString().replace(/[:.]/g, '-')}.argos`, atual = ler('cofre.argos'); let tirado = false;
+  try {
+    falhou(await N.gravar(novo, texto)); if (ler(novo) !== texto) throw new UserError('A cópia não foi gravada por inteiro. Nada foi alterado.');
+    if (atual !== null) { falhou(await N.gravar(antes + '.tmp', atual)); falhou(await N.renomear(antes + '.tmp', antes)); }
+    else if (N.existe('cofre.argos')) { falhou(await N.renomear('cofre.argos', antes)); tirado = true; } // não pôde ser lido: guarda o próprio arquivo
+    falhou(await N.renomear(novo, 'cofre.argos'));
+  } catch (e) {
+    if (tirado) try { await N.renomear(antes, 'cofre.argos'); } catch { /* continua guardado em copias */ }
+    for (const n of [novo, antes + '.tmp', ...(atual !== null ? [antes] : [])]) try { if (N.existe(n)) await N.apagar(n); } catch { /* vale o motivo original */ }
+    throw e;
   }
 }
 const falhou = r => { if (r) throw new UserError(r === 'espaco' ? 'Não há espaço livre no celular.' : 'Não foi possível gravar no celular: ' + r); };
@@ -66,6 +79,8 @@ let saidas = []; try { saidas = JSON.parse(ler('exportacoes.json')) ?? []; } cat
 const anotar = async lista => { falhou(await N.gravar('exportacoes.json.tmp', JSON.stringify(lista))); falhou(await N.renomear('exportacoes.json.tmp', 'exportacoes.json')); saidas = lista; };
 let visto = {}; // evita refazer a conta quando nada mudou
 const resumoAtual = () => { const t = vault.file(); if (visto.t !== t) visto = { t, sha: sha(t ?? '') }; return visto.sha; };
+// Protege quem está fora do celular e foi aberta depois de guardada: a verificação anterior só provava o arquivo local
+const protegida = s => !!s.guardada && !!s.verificada && s.verificada > s.guardada && !vencida(s);
 const vencida = s => { const d = new Date(s.em); d.setDate(d.getDate() + PRAZO); return Date.now() >= d; };
 let espera = null;
 window.argosExportado = (id, resultado, detalhe) => { if (espera?.id === id) { const { ok } = espera; espera = null; ok({ resultado, detalhe }); } };
@@ -77,7 +92,7 @@ async function exportar(path) {
   espera?.ok({ resultado: 'cancelado' });
   const id = crypto.randomUUID();
   const { resultado, detalhe } = await new Promise(ok => { espera = { id, ok }; N.exportar(id, nome, completa ? 'application/octet-stream' : 'text/markdown', texto); });
-  if (completa && (resultado === 'conferido' || resultado === 'entregue')) await anotar([{ nome, em: d.toISOString(), resumo: sha(texto) }, ...saidas.filter(s => s.resumo !== sha(texto))]);
+  if (completa && (resultado === 'conferido' || resultado === 'entregue')) { const resumo = sha(texto), igual = saidas.find(s => s.resumo === resumo); if (!igual || !protegida(igual)) await anotar([{ nome, em: d.toISOString(), resumo, conferida: resultado === 'conferido' }, ...saidas.filter(s => s !== igual)]); }
   return { resultado, detalhe, nome, completa };
 }
 const marcar = (resumo, dados) => anotar(saidas.map(s => (s.resumo === resumo ? { ...s, ...dados } : s)));
@@ -91,7 +106,7 @@ async function verificar(texto, segredo) {
   const counts = await restoreBackup({ tx: fn => vault.db.tx(async q => { await fn(q); throw fim; }).catch(e => { if (e !== fim) throw e; }) }, b);
   const resumo = sha(texto), conhecida = saidas.some(s => s.resumo === resumo), verificada = new Date().toISOString();
   if (conhecida) await marcar(resumo, { verificada });
-  else await anotar([...saidas, { nome: 'Cópia de outro aparelho ou de antes da reinstalação', em: f.saved_at, resumo, guardada: verificada, verificada }].sort((x, y) => y.em.localeCompare(x.em)));
+  else await anotar([...saidas, { nome: 'Cópia de outro aparelho ou de antes da reinstalação', em: f.saved_at, resumo, conferida: true, verificada }].sort((x, y) => y.em.localeCompare(x.em)));
   return { feita: f.saved_at, counts, atual: resumo === resumoAtual() };
 }
 
@@ -99,10 +114,10 @@ window.argosLocal = {
   ondeGuardar: N.ondeGuardar ?? 'O Android pergunta onde guardar. Para começar, escolha Downloads e depois envie o arquivo para fora do celular.', quandoSome: N.quandoSome ?? 'o aplicativo for desinstalado',
   exportar,
   verificar,
-  saidas: () => saidas.map(s => ({ ...s, vencida: vencida(s) })),
+  saidas: () => saidas.map(s => ({ ...s, vencida: vencida(s), protegida: protegida(s) })),
   guardei: resumo => marcar(resumo, { guardada: new Date().toISOString() }),
   exclui: resumo => anotar(saidas.filter(s => s.resumo !== resumo)),
-  externa: () => { const u = saidas[0], pendente = u?.resumo !== resumoAtual(); return { em: u?.em ?? null, pendente, atrasada: pendente && (!u || vencida(u)), vencidas: saidas.filter(vencida).length, temVerificada: saidas.some(s => s.verificada && !vencida(s)) }; },
+  externa: () => { const u = saidas[0], pendente = u?.resumo !== resumoAtual(); return { em: u?.em ?? null, pendente, recente: !!u && !vencida(u), vencidas: saidas.filter(vencida).length, temProtegida: saidas.some(protegida) }; },
   copias: () => JSON.parse(N.listar('copias')).map(n => [n, NOME.exec(n)]).filter(([, m]) => m)
     .map(([nome, m]) => ({ nome, antes: m[1] !== 'diaria', dia: m[2], quando: m[3] ? new Date(`${m[2]}T${m[3]}:${m[4]}Z`).toISOString() : null }))
     .sort((a, b) => (b.quando ?? b.dia + 'T99').localeCompare(a.quando ?? a.dia + 'T99')),
