@@ -176,7 +176,12 @@ export const commands = {
   },
   async createNote(q, i) {
     const n = await newItem(q, oneOf(i.type ?? 'note', ['note', 'resource'], 'Tipo'), i);
-    return { message: 'Nota criada.', id: n, undo: { name: 'archive', input: { id: n } } };
+    // Nota e ligação na mesma gravação: ficam as duas ou nenhuma
+    if (i.link_to) {
+      const x = await getItem(q, i.link_to); if (x.archived_at) fail('O item de destino foi arquivado. Restaure-o antes de ligar uma nota a ele.');
+      await connect(q, n, x.id, x.type === 'project' ? 'apoia' : 'relacionado');
+    }
+    return { message: i.link_to ? 'Nota guardada e ligada.' : 'Nota criada.', id: n, undo: { name: 'archive', input: { id: n } } };
   },
   async createArea(q, i) {
     const n = await newItem(q, 'area', i);

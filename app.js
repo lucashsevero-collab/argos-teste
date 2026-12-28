@@ -67,6 +67,18 @@ async function command(name, input, after) {
     if (after) await after(r); return r;
   } catch (e) { problem(e, t); return null; }
 }
+// Resultado de um pedido demorado: se a tela foi limpa enquanto ele corria, espera a senha e diz de quando é
+let held = [];
+function report(m, o = {}, t = turn) {
+  if (t === turn) return toast(m, o);
+  held.push({ m, error: !!o.error }); if (!$('app').hidden) tellHeld();
+}
+function tellHeld() {
+  if (held.length) toast('Iniciado antes de a tela fechar: ' + held.map(h => h.m).join(' '), { error: held.some(h => h.error) });
+  held = [];
+}
+// Descarta os rascunhos que já existiam quando o conteúdo foi trocado. O que foi digitado depois é outro objeto, e fica
+const dropDrafts = old => { for (const [k, v] of old) if (drafts.get(k) === v) drafts.delete(k); };
 function toast(m, { undo: u = false, error = false } = {}) {
   if ($('app').hidden) return;
   const t = $('toast'); t.className = error ? 'err' : ''; t.hidden = false;
@@ -373,7 +385,7 @@ async function enter(r) {
 }
 async function start() {
   try { setState(await api('GET', '/api/state')); } catch (e) { return e.status === 401 ? gate() : ($('gate').innerHTML = `${ORBITS}<form class="f"><h1>ARGOS</h1><p>${esc(e.message)}</p><div><button type="button" class="go" data-a="retry">Tentar de novo</button></div></form>`); }
-  $('gate').innerHTML = ''; $('app').hidden = false; $('capt').value ||= typed; typed = ''; used = told = Date.now(); route();
+  $('gate').innerHTML = ''; $('app').hidden = false; $('capt').value ||= typed; typed = ''; used = told = Date.now(); route(); tellHeld();
 }
 
 // ---------- cópias ----------
@@ -445,7 +457,7 @@ const SUBMIT = {
   next: v => command('createAction', { title: v.title, project_id: view.id, sphere: byId.get(view.id).sphere }, refresh),
   edit(v, f) { return command('update', { ...(byId.get(view.id).type === 'action' ? actionInput(v) : v), id: view.id, seen: f.dataset.seen }, refresh); },
   destroy: v => command('destroy', { id: view.id, confirm: v.confirm }, () => go('ajustes/arquivo')),
-  async linkednote(v) { const to = view.id, { sphere, type } = byId.get(to); const r = await command('createNote', { ...v, sphere }); if (r) await command('link', { from_id: r.id, to_id: to, relation: type === 'project' ? 'apoia' : 'relacionado' }, () => { toast('Nota guardada e ligada.'); refresh(); }); return r; },
+  linkednote: v => command('createNote', { ...v, sphere: byId.get(view.id).sphere, link_to: view.id }, refresh),
   createAction: v => command('createAction', actionInput(v), created), createProject: v => command('createProject', v, created), createArea: v => command('createArea', v, created), createNote: v => command('createNote', v, created),
 };
 const ACCESS = {
@@ -455,9 +467,9 @@ const ACCESS = {
   recover: async v => enter(await api('POST', '/api/recover', v)),
   password: async (v, f) => { const r = await api('POST', '/api/password', v); f.reset(); location.hash = 'ajustes'; await enter(r); },
   async restore(v, f) {
-    const backup = await readBackup(f), t = turn;
+    const t = turn, old = new Map(drafts), backup = await readBackup(f), done = r => `Cópia restaurada: ${r.counts.item} itens e ${r.counts.link} ligações.`;
     const r = await api('POST', '/api/restore', { password: v.password, secret: v.secret, backup });
-    drafts.clear(); if (stale(t)) return reload(); undo = null; query = ''; found = null; setState(r.state); go('entrada'); toast(`Cópia restaurada: ${r.counts.item} itens e ${r.counts.link} ligações.`);
+    dropDrafts(old); if (stale(t)) { await reload(); return report(done(r), {}, t); } undo = null; query = ''; found = null; setState(r.state); go('entrada'); toast(done(r));
   },
 };
 document.addEventListener('submit', async e => {
@@ -475,7 +487,7 @@ document.addEventListener('submit', async e => {
     } else if (ACCESS[kind]) {
       const m = f.querySelector('.msg'), t = turn; m.textContent = '';
       m.classList.add('calma'); if (kind !== 'kept') m.textContent = 'Aguarde. Pode levar alguns segundos.';
-      try { await ACCESS[kind](formData(f), f); m.textContent = ''; } catch (x) { m.classList.remove('calma'); if (x.status === 401) signedOut('', t); else m.textContent = x.message; }
+      try { await ACCESS[kind](formData(f), f); m.textContent = ''; } catch (x) { m.classList.remove('calma'); if (x.status === 401) signedOut('', t); else if (f.isConnected) m.textContent = x.message; else report(x.message, { error: true }, t); }
     } else if (SUBMIT[kind]) {
       const key = f.dataset.key, d = drafts.get(key); drafts.delete(key);
       if (!await SUBMIT[kind](formData(f), f)) { if (d) drafts.set(key, d); }
@@ -543,7 +555,7 @@ const PERSISTE = { true: ['concedido', 'O Chrome concedeu armazenamento permanen
 const persistencia = () => PERSISTE[argosLocal.info().protegido]; // no aplicativo Android não se aplica
 const persistenciaHtml = () => { const p = persistencia(); return p ? `<p id="persistencia"${argosLocal.info().protegido ? '' : ' class="flag"'}>${p[1]} A proteção é a cópia guardada fora do celular e verificada.</p>` : ''; };
 function infoTeste() {
-  const i = argosLocal.info(), l = [['Aplicativo', i.versao], ...(i.programa ? [['Identificação do programa', i.programa]] : []), ...(persistencia() ? [['Armazenamento permanente', persistencia()[0]]] : []), ['Celular', `${i.modelo}, Android ${i.android}`], ['Memória do celular', `${i.memoriaMB} MB`], ['Navegador interno', i.navegador], ['Última abertura', `${(i.abertura / 1000).toFixed(1).replace('.', ',')} s`], ['Última gravação no armazenamento', i.ultima.bytes ? `${Math.round(i.ultima.ms)} ms, ${Math.ceil(i.ultima.bytes / 1024)} KB` : 'nenhuma desde a abertura'], ['Fechamentos inesperados da tela', i.quedas], ['Itens', D.items.length]];
+  const i = argosLocal.info(), l = [['Aplicativo', i.versao], ...(i.ambiente ? [['Ambiente', i.ambiente]] : []), ...(i.programa ? [['Identificação do programa', i.programa]] : []), ...(persistencia() ? [['Armazenamento permanente', persistencia()[0]]] : []), ['Celular', `${i.modelo}, Android ${i.android}`], ['Memória do celular', `${i.memoriaMB} MB`], ['Navegador interno', i.navegador], ['Última abertura', `${(i.abertura / 1000).toFixed(1).replace('.', ',')} s`], ['Última gravação no armazenamento', i.ultima.bytes ? `${Math.round(i.ultima.ms)} ms, ${Math.ceil(i.ultima.bytes / 1024)} KB` : 'nenhuma desde a abertura'], ['Fechamentos inesperados da tela', i.quedas], ['Itens', D.items.length]];
   return `${back}<h2>Informações do teste</h2><p class="sub">Não incluem o conteúdo do ARGOS. Se algo falhar, envie uma captura desta tela.</p><dl class="info">${l.map(([a, b]) => `<dt>${a}</dt><dd>${esc(b)}</dd>`).join('')}</dl>`;
 }
 SUB['ajustes/teste'] = infoTeste;
@@ -559,8 +571,8 @@ function atualizarSaidas() { if ($('app').hidden) return; if ($('externa')) { $(
 CLICK.guardei = async b => { const t = turn; try { await argosLocal.guardei(b.dataset.r); atualizarSaidas(); } catch (e) { problem(e, t); } };
 CLICK.excluiCopia = async b => { const t = turn; try { await argosLocal.exclui(b.dataset.r); atualizarSaidas(); } catch (e) { problem(e, t); } };
 ACCESS.verificar = async (v, f) => {
-  const t = turn, r = await argosLocal.verificar(await textoCopia(f), v.secret); f.reset(); atualizarSaidas(); if (stale(t)) return;
-  toast(`Recuperação verificada: cópia de ${when(r.feita)}, com ${plural(r.counts.item, 'item', 'itens')} e ${plural(r.counts.link, 'ligação', 'ligações')}. ${r.atual ? 'É igual ao conteúdo atual.' : 'O conteúdo atual tem alterações depois dela.'}`);
+  const t = turn, r = await argosLocal.verificar(await textoCopia(f), v.secret); f.reset(); atualizarSaidas();
+  report(`Recuperação verificada: cópia de ${when(r.feita)}, com ${plural(r.counts.item, 'item', 'itens')} e ${plural(r.counts.link, 'ligação', 'ligações')}. ${r.atual ? 'É igual ao conteúdo atual.' : 'O conteúdo atual tem alterações depois dela.'}`, {}, t);
 };
 
 function recuperarForm(existe) {
@@ -570,8 +582,8 @@ function recuperarForm(existe) {
 CLICK.recuperar = async () => recuperarForm((await api('GET', '/api/session')).configured);
 CLICK.copyCode = async () => gateNote(await argosLocal.copiar($('code').textContent) ? 'Código copiado. Cole em um lugar seguro, fora deste celular.' : 'Não foi possível copiar. Anote o código à mão.');
 ACCESS.recuperar = async v => {
-  const f = $('gate').querySelector('form'), r = await api('POST', '/api/recuperar', { texto: await textoCopia(f), segredo: v.secret, interna: !!v.auto });
-  drafts.clear();
+  const f = $('gate').querySelector('form'), old = new Map(drafts), r = await api('POST', '/api/recuperar', { texto: await textoCopia(f), segredo: v.secret, interna: !!v.auto });
+  dropDrafts(old);
   if (r.via === 'senha') return enter(await api('POST', '/api/login', { username: r.username, password: v.secret }));
   recoverForm(); const g = $('gate').querySelector('form'); g.elements.code.value = v.secret; g.elements.next.focus();
   gateNote('Cópia recuperada. Agora crie uma nova senha.'); g.querySelector('.msg').classList.add('calma');
@@ -584,14 +596,28 @@ document.addEventListener('change', e => {
 // Exportar: o Android abre a tela para escolher onde guardar
 document.addEventListener('click', async e => {
   const a = e.target.closest('a[download]'); if (!a) return;
-  e.preventDefault(); if (a.dataset.ocupado) return; a.dataset.ocupado = '1'; const t = turn;
+  e.preventDefault(); if (a.dataset.ocupado) return; a.dataset.ocupado = '1'; const t = turn, diz = (m, o) => report(m, o, t);
   try {
     const r = await argosLocal.exportar(a.getAttribute('href'));
-    if (r.resultado === 'entregue') toast('Arquivo entregue ao navegador. Confira em Downloads, guarde-o fora do celular e só então verifique a recuperação.'); else if (r.resultado === 'conferido') toast(r.completa ? 'Cópia gerada e conferida.' : 'Texto exportado, sem criptografia.');
-    else if (r.resultado === 'sem-conferencia') toast('O arquivo foi gravado, mas não pôde ser relido para conferência. Exporte de novo em Downloads para ter certeza.', { error: true });
-    else if (r.resultado === 'falhou') toast('A exportação falhou, e o arquivo criado não serve. ' + (r.detalhe ?? ''), { error: true });
+    if (r.resultado === 'entregue') diz('Arquivo entregue ao navegador. Confira em Downloads, guarde-o fora do celular e só então verifique a recuperação.'); else if (r.resultado === 'conferido') diz(r.completa ? 'Cópia gerada e conferida.' : 'Texto exportado, sem criptografia.');
+    else if (r.resultado === 'sem-conferencia') diz('O arquivo foi gravado, mas não pôde ser relido para conferência. Exporte de novo em Downloads para ter certeza.', { error: true });
+    else if (r.resultado === 'falhou') diz('A exportação falhou, e o arquivo criado não serve. ' + (r.detalhe ?? ''), { error: true });
     atualizarSaidas();
-  } catch (x) { problem(x, t); } finally { delete a.dataset.ocupado; }
+  } catch (x) { if (x.status === 401) problem(x, t); else diz(x.message, { error: true }); } finally { delete a.dataset.ocupado; }
 });
+
+// ---------- capa ----------
+// Cobre os registros e o código de recuperação quando o ARGOS sai da tela, para a miniatura do Android não os mostrar.
+// É uma tentativa: o Android decide quando fotografa a tela, e o programa não tem como conferir
+const capa = Object.assign(document.createElement('button'), { id: 'capa', type: 'button', hidden: true, textContent: 'ARGOS', ariaLabel: 'Voltar ao ARGOS' });
+document.body.append(capa);
+const cobrir = () => { if (!$('app').hidden || $('code')) capa.hidden = false; };
+const descobrir = () => { if (!document.hidden) capa.hidden = true; };
+// Listas de opções, datas e escolha de arquivo abrem uma janela do Android e também tiram o foco: não são saída
+addEventListener('blur', () => { if (!document.activeElement?.matches('select,input[type=date],input[type=file]')) cobrir(); });
+// Os ouvintes do bloqueio foram registrados antes: passado o prazo, a tela dos registros já sumiu quando a capa sai
+document.addEventListener('visibilitychange', () => (document.hidden ? cobrir() : descobrir()));
+for (const t of ['focus', 'pageshow']) addEventListener(t, descobrir);
+capa.addEventListener('click', descobrir);
 
 gate();
