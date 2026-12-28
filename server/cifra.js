@@ -24,9 +24,9 @@ async function decrypt(key, { iv, tag, data }, bound) {
   return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: from64(iv), additionalData: utf8.encode(bound), tagLength: 128 }, await aes(key), all));
 }
 const pack = async text => new Uint8Array(await new Response(new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
-async function unpack(bytes) {
+async function unpack(bytes, max) {
   const parts = [], reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip')).getReader(); let size = 0;
-  for (let c; !(c = await reader.read()).done;) { size += c.value.length; if (size > MAX) throw new Error('grande demais'); parts.push(c.value); }
+  for (let c; !(c = await reader.read()).done;) { size += c.value.length; if (size > max) { reader.cancel().catch(() => {}); throw Object.assign(new Error('grande demais'), { tooBig: true }); } parts.push(c.value); }
   return new Blob(parts).text();
 }
 
@@ -60,7 +60,7 @@ export async function unlockKey(f, secret, slots = ['senha', 'codigo']) {
   }
   return null;
 }
-export async function unseal(f, key) {
+export async function unseal(f, key, max = MAX) {
   if (f.version !== VERSION) throw new Error('versão desconhecida');
-  return JSON.parse(await unpack(await decrypt(key, f, header(f))));
+  return JSON.parse(await unpack(await decrypt(key, f, header(f)), max));
 }

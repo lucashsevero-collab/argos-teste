@@ -4,6 +4,10 @@ import { createHash } from '../node.js';
 import { purgeHistory, UserError } from './commands.js';
 import { asJson, fromJson, RECREATE, TABLES } from './esquema.js';
 
+// Limites para arquivos trazidos de fora. O cofre e as cópias internas deste aparelho sempre abrem
+const MB = 1024 * 1024;
+export const LIMIT = { file: 25 * MB, content: 100 * MB };
+export const tooLarge = () => new UserError('Este arquivo é grande demais para uma cópia do ARGOS: o limite é de 25 MB, ou 100 MB depois de aberto. Nada foi alterado.');
 const FORMAT = 'argos-backup';
 const VERSION = 1;
 // Esquemas cujas tabelas copiadas são iguais às atuais
@@ -30,7 +34,7 @@ export async function snapshotText(q, schema) {
   return `{"format":"${FORMAT}","version":${VERSION},"schema":${JSON.stringify(schema)},"exported_at":"${new Date().toISOString()}","tables":{${parts.join(',')}}}`;
 }
 // Completa a cópia lida do cofre, para passar pela mesma conferência das demais
-export const withSum = b => (b.sha256 ? b : { ...b, counts: counts(b.tables), sha256: digest(b.tables) });
+export const withSum = b => (!b || b.sha256 || !TABLES.every(t => Array.isArray(b.tables?.[t])) ? b : { ...b, counts: counts(b.tables), sha256: digest(b.tables) });
 export async function snapshot(q, schema) {
   const tables = await dump(q);
   return { format: FORMAT, version: VERSION, schema, exported_at: new Date().toISOString(),

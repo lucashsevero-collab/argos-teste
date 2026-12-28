@@ -3,7 +3,7 @@
 // Cada gravação só é confirmada depois que o arquivo novo está completo no disco.
 import { mkdir, open, readdir, readFile, rename, rm, stat, unlink } from '../node.js';
 import { join } from '../node.js';
-import { restoreBackup, snapshotText, withSum } from './backup.js';
+import { LIMIT, restoreBackup, snapshotText, tooLarge, withSum } from './backup.js';
 import { isSealed, newKeys, seal, unlockKey, unseal } from './cifra.js';
 import { UserError } from './commands.js';
 import { openDb } from './db.js';
@@ -39,7 +39,7 @@ export async function openVault(dir = null) {
   const at = (...p) => join(dir, ...p);
   const file = dir && at('cofre.argos'), copies = dir && at('copias'), oldDb = dir && at('banco'), marker = dir && at('migracao-em-curso');
   let text = file ? await readFile(file, 'utf8').catch(e => { if (e.code === 'ENOENT') return null; throw e; }) : null;
-  let base = null, db = null, keys = null, username = null;
+  let base = null, db = null, keys = null, username = null, size = 0; // size: tamanho do conteúdo aberto
 
   // Dados do incremento 3 ou anterior, em PostgreSQL e sem criptografia: só o incremento 4 sabe lê-los
   const old = !!dir && !text && await exists(oldDb);
@@ -50,14 +50,14 @@ export async function openVault(dir = null) {
   const alone = fn => { const r = queue.then(fn); queue = r.catch(() => {}); return r; };
 
   async function write(q, using = keys) {
-    const next = await seal(using, `{"username":${JSON.stringify(username)},"backup":${await snapshotText(q, base.schemaVersion)}}`);
+    const plain = `{"username":${JSON.stringify(username)},"backup":${await snapshotText(q, base.schemaVersion)}}`, next = await seal(using, plain);
     if (file) await replace(file, next);
-    text = next; keys = using;
+    text = next; keys = using; size = plain.length;
   }
   async function start(content, using) {
     const mem = await openDb();
     try { if (content.backup) await restoreBackup(mem, withSum(content.backup)); } catch (e) { await mem.close(); throw e; }
-    base = mem; keys = using; username = content.username;
+    base = mem; keys = using; username = content.username; size = JSON.stringify(content).length;
     db = {
       schemaVersion: mem.schemaVersion,
       query: mem.query, // somente leitura: toda gravação passa por tx()
@@ -88,10 +88,12 @@ export async function openVault(dir = null) {
   }
   // Troca a chave em três tempos: prepara ao lado as cópias recifradas, troca o cofre e só então troca as cópias.
   // Falha antes da troca do cofre: nada mudou. Falha depois: a troca vale, e o que faltou é concluído em finishRekey().
-  async function rekey(password) {
+  // insist: na recuperação pelo código, a troca segue mesmo sem conseguir listar as cópias, para não deixar ninguém sem acesso
+  async function rekey(password, insist = false) {
     const { code, ...next } = await newKeys(password), before = keys, turn = crypto.randomUUID().slice(0, 8), made = [];
+    const list = before ? await copiesAndStaged().catch(() => { if (insist) return []; throw new UserError('A pasta das cópias internas não pôde ser lida. A senha não foi trocada. Tente de novo.'); }) : [];
     try {
-      if (before) for (const { name, staged } of await copiesAndStaged()) {
+      for (const { name, staged } of list) {
         // Se uma troca anterior ficou pendente, o conteúdo vem da preparada que ainda espera por esta cópia
         let found = null; for (const n of [name, ...staged]) if ((found = await readCopy(n, before.key))) break;
         if (!found) continue; // ilegível, ou de outra senha: fica como está e sai pelo prazo
@@ -111,8 +113,10 @@ export async function openVault(dir = null) {
   };
   // Cada cópia com as preparadas que esperam por ela. A cópia pode faltar, e a preparada ainda servir
   const targetOf = n => n.replace(/(\.[0-9a-f]{8})?\.nova$/, '');
+  // Pasta que ainda não existe é pasta vazia. Pasta que não pôde ser lida é falha, e quem chama decide o que fazer
+  const names = async () => (dir ? readdir(copies).catch(e => { if (e.code === 'ENOENT') return []; throw e; }) : []);
   async function copiesAndStaged() {
-    const all = dir ? await readdir(copies).catch(() => []) : [], staged = all.filter(n => n.endsWith(STAGED) && COPY.test(targetOf(n)));
+    const all = await names(), staged = all.filter(n => n.endsWith(STAGED) && COPY.test(targetOf(n)));
     return [...new Set([...all.filter(n => COPY.test(n)), ...staged.map(targetOf)])].map(name => ({ name, staged: staged.filter(n => targetOf(n) === name) }));
   }
   // As chaves no cabeçalho só dizem de quem é a cópia. Ela só está boa se o conteúdo inteiro abre e autentica com a chave do cofre
@@ -125,7 +129,7 @@ export async function openVault(dir = null) {
   const firstGood = async list => { for (const n of list) if (await condition(n) === 'boa') return n; return null; };
   // Conclui a troca das cópias: entra a preparada íntegra, se a cópia não está boa. As demais só saem depois que a cópia estiver
   async function finishRekey() {
-    for (const { name, staged } of await copiesAndStaged()) {
+    for (const { name, staged } of await copiesAndStaged().catch(() => [])) { // sem a lista, nada muda: tenta de novo depois
       if (!staged.length) continue;
       try {
         const now = await condition(name); if (now === 'sem leitura') continue;
@@ -138,23 +142,26 @@ export async function openVault(dir = null) {
     }
   }
   // pending: a troca será concluída. blocked: só abre com uma senha anterior, e a preparada não serve. foreign: feita com outra senha.
-  // damaged: o conteúdo não autentica. unread: não pôde ser lida agora
+  // damaged: o conteúdo não autentica. unread: não pôde ser lida agora. unlisted: a pasta não pôde ser lida, e nada se sabe das cópias
   async function copiesState() {
     const r = { pending: 0, blocked: 0, foreign: 0, damaged: 0, unread: 0 };
-    for (const { name, staged } of await copiesAndStaged()) {
+    const list = await copiesAndStaged().catch(() => null); if (!list) return { ...r, unlisted: 1 };
+    for (const { name, staged } of list) {
       const now = await condition(name); if (now === 'boa') continue;
       const all = []; for (const n of staged) all.push(await condition(n));
       r[now === 'sem leitura' ? 'unread' : all.includes('boa') ? 'pending' : all.includes('sem leitura') ? 'unread' : now === 'outra chave' ? (all.length ? 'blocked' : 'foreign') : 'damaged']++;
     }
     return r;
   }
-  const listCopies = async () => (dir ? (await readdir(copies).catch(() => [])).filter(n => COPY.test(n)) : []);
 
   // ---------- passagem do incremento 3 para o 4, se foi interrompida no fim ----------
   async function finishMigration() {
     if (!dir || !await exists(marker)) return;
-    for (const n of (await listCopies()).filter(n => n.endsWith('.json'))) {
-      const backup = await readFile(at('copias', n), 'utf8').then(JSON.parse).catch(() => null);
+    // Só se dá por concluída depois de ver todas as cópias: sem ler a pasta ou um arquivo, algo sem criptografia poderia ficar para trás
+    const open = await names().catch(() => null); if (!open) return;
+    for (const n of open.filter(n => COPY.test(n) && n.endsWith('.json'))) {
+      const raw = await readFile(at('copias', n), 'utf8').catch(() => null); if (raw === null) return;
+      let backup = null; try { backup = JSON.parse(raw); } catch { /* tratado abaixo */ }
       if (backup?.format !== 'argos-backup') continue; // ilegível: sai pelo prazo
       await replace(at('copias', n.replace(/json$/, 'argos')), await seal(keys, JSON.stringify({ username, backup }), backup.exported_at));
       await unlink(at('copias', n));
@@ -192,20 +199,25 @@ export async function openVault(dir = null) {
       return text && await openWith(password, 'senha', name) ? {} : null;
     }),
     check: password => alone(async () => !!await unlockKey(parse(text), password, ['senha'])),
-    recover: (code, next) => alone(async () => (text && await openWith(code, 'codigo') ? await rekey(next) : null)),
+    recover: (code, next) => alone(async () => (text && await openWith(code, 'codigo') ? await rekey(next, true) : null)),
     changePassword: next => alone(() => rekey(next)),
     lock: () => alone(async () => { if (base) { await refresh().catch(e => console.error('A cópia automática falhou:', e.message)); await stop(); } }),
     // O arquivo atual já é uma cópia completa e criptografada
     file: () => text,
+    // Metade do limite das cópias trazidas de fora: hora de avisar, antes que uma cópia exportada não possa voltar
+    get isLarge() { return !!text && (text.length > LIMIT.file / 2 || size > LIMIT.content / 2); },
+    // Erros seguidos de senha: só a conta e o horário, sem nada do que foi digitado
+    loadAttempts: async () => (dir ? readFile(at('tentativas.json'), 'utf8').then(JSON.parse).catch(() => null) : null),
+    saveAttempts: async c => { if (dir) await replace(at('tentativas.json'), JSON.stringify(c)); },
     // Aceita cópias criptografadas (com a chave atual ou com o segredo da época) e as antigas, abertas
     async openCopy(f, secret) {
       if (!isSealed(f)) return f;
       const bad = () => new UserError('A cópia foi alterada ou está danificada. Nada foi restaurado.');
-      try { return withSum((await unseal(f, keys.key)).backup); } catch { /* feita com outra chave, ou danificada */ }
+      try { return withSum((await unseal(f, keys.key, LIMIT.content)).backup) ?? {}; } catch (e) { if (e.tooBig) throw tooLarge(); /* feita com outra chave, ou danificada */ }
       if (!secret) return null;
       const k = await unlockKey(f, secret).catch(() => null);
-      if (!k) throw new UserError('A senha ou o código não abre esta cópia.');
-      try { return withSum((await unseal(f, k.key)).backup); } catch { throw bad(); }
+      if (!k) throw Object.assign(new UserError('A senha ou o código não abre esta cópia.'), { wrongSecret: true });
+      try { return withSum((await unseal(f, k.key, LIMIT.content)).backup) ?? {}; } catch (e) { throw e.tooBig ? tooLarge() : bad(); }
     },
     copiesState: () => alone(copiesState),
     // Diz se havia algo novo para copiar
