@@ -93,7 +93,7 @@ async function exportar(path) {
   const r = await window.fetch(path);
   if (!r.ok) throw Object.assign(new Error((await r.json()).error), { status: r.status });
   const d = new Date(), hora = String(d.getHours()).padStart(2, '0') + String(d.getMinutes()).padStart(2, '0');
-  const texto = await r.text(), nome = /filename="(.+)"/.exec(r.headers.get('Content-Disposition'))[1].replace(/(\.\w+)$/, `-${hora}$1`), completa = nome.endsWith('.argos');
+  const texto = await r.text(), nome = (N.prefixo ?? '') + /filename="(.+)"/.exec(r.headers.get('Content-Disposition'))[1].replace(/(\.\w+)$/, `-${hora}$1`), completa = nome.endsWith('.argos');
   espera?.ok({ resultado: 'cancelado' });
   const id = crypto.randomUUID();
   const { resultado, detalhe } = await new Promise(ok => { espera = { id, ok }; N.exportar(id, nome, completa ? 'application/octet-stream' : 'text/markdown', texto); });
